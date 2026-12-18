@@ -117,19 +117,14 @@ fun ThermostatApp() {
             val options = MqttConnectOptions().apply {
                 userName = MQTT_USER
                 password = secret.toCharArray()
-                isCleanSession = true
-                isAutomaticReconnect = true
+                cleanSession = true
+                automaticReconnect = true
                 connectionTimeout = 15
                 keepAliveInterval = 30
             }
             client.connect(options, null, object : IMqttActionListener {
                 override fun onSuccess(asyncActionToken: IMqttToken?) {
                     mainHandler.post { connection.value = "Conectată · abonare la senzor..." }
-                    try {
-                        client.subscribe(MQTT_TOPIC, 0)
-                    } catch (e: Exception) {
-                        mainHandler.post { connection.value = "Eroare abonare: ${e.message}" }
-                    }
                 }
                 override fun onFailure(asyncActionToken: IMqttToken?, exception: Throwable?) {
                     mainHandler.post {
