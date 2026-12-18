@@ -157,7 +157,7 @@ fun ThermostatApp() {
             })
             val options = MqttConnectOptions().apply {
                 userName = MQTT_USER
-                password = secret.toCharArray()
+                setPassword(secret.toCharArray())
                 isCleanSession = true
                 isAutomaticReconnect = true
                 connectionTimeout = 15
