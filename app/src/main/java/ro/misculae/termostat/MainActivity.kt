@@ -1,64 +1,40 @@
 package ro.misculae.termostat
 
-import android.os.Bundle
 import android.content.Context
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
-import java.security.KeyStore
-import javax.crypto.Cipher
-import javax.crypto.KeyGenerator
-import javax.crypto.SecretKey
-import javax.crypto.spec.GCMParameterSpec
-import android.os.Handler
-import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import org.eclipse.paho.client.mqttv3.IMqttActionListener
-import org.eclipse.paho.client.mqttv3.IMqttToken
-import org.eclipse.paho.client.mqttv3.IMqttDeliveryToken
-import org.eclipse.paho.client.mqttv3.MqttAsyncClient
-import org.eclipse.paho.client.mqttv3.MqttCallbackExtended
-import org.eclipse.paho.client.mqttv3.MqttConnectOptions
-import org.eclipse.paho.client.mqttv3.MqttMessage
+import org.eclipse.paho.client.mqttv3.*
 import org.eclipse.paho.client.mqttv3.persist.MemoryPersistence
 import org.json.JSONObject
+import java.security.KeyStore
 import java.util.UUID
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 
 private const val MQTT_SERVER = "wss://sdd61a0a.aka.eu-central-1.emqxsl.com:8084/mqtt"
-private const val MQTT_TOPIC = "misculae/termostat/senzor"
+private const val TOPIC_SENSOR = "misculae/termostat/senzor"
+private const val TOPIC_COMMAND = "misculae/termostat/comanda"
+private const val TOPIC_STATE = "misculae/termostat/stare"
 private const val MQTT_USER = "misculae_esp32"
 
 class MainActivity : ComponentActivity() {
@@ -70,15 +46,54 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun ThermostatApp() {
-    val setpoint = remember { mutableFloatStateOf(23.7f) }
+    val context = LocalContext.current.applicationContext
+    val prefs = remember { context.getSharedPreferences("thermostat_settings", Context.MODE_PRIVATE) }
+    val mode = remember { mutableStateOf(prefs.getString("mode", "auto") ?: "auto") }
+    val dayTemp = remember { mutableFloatStateOf(prefs.getFloat("day", 23f)) }
+    val nightTemp = remember { mutableFloatStateOf(prefs.getFloat("night", 25f)) }
+    val manualTemp = remember { mutableFloatStateOf(prefs.getFloat("manual", 22f)) }
     val temperature = remember { mutableStateOf<Float?>(null) }
     val humidity = remember { mutableStateOf<Float?>(null) }
+    val relay = remember { mutableStateOf<String?>(null) }
+    val deviceMode = remember { mutableStateOf<String?>(null) }
     val connection = remember { mutableStateOf("Neconectată") }
     val showLogin = remember { mutableStateOf(false) }
     val password = remember { mutableStateOf("") }
-    val mqttClient = remember { mutableStateOf<MqttAsyncClient?>(null) }
-    val mainHandler = remember { Handler(Looper.getMainLooper()) }
-    val appContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
+    val clientState = remember { mutableStateOf<MqttAsyncClient?>(null) }
+    val handler = remember { Handler(Looper.getMainLooper()) }
+
+    fun persistSettings() {
+        prefs.edit().putString("mode", mode.value)
+            .putFloat("day", dayTemp.floatValue)
+            .putFloat("night", nightTemp.floatValue)
+            .putFloat("manual", manualTemp.floatValue).apply()
+    }
+
+    fun publishSettings() {
+        val client = clientState.value
+        if (client == null || !client.isConnected) {
+            connection.value = "Setările sunt salvate local; conectează MQTT pentru trimitere"
+            persistSettings()
+            return
+        }
+        try {
+            val payload = JSONObject().apply {
+                put("mod", mode.value)
+                put("zi", dayTemp.floatValue.toDouble())
+                put("noapte", nightTemp.floatValue.toDouble())
+                put("manual", manualTemp.floatValue.toDouble())
+            }.toString()
+            val message = MqttMessage(payload.toByteArray(Charsets.UTF_8)).apply {
+                qos = 1
+                isRetained = true
+            }
+            client.publish(TOPIC_COMMAND, message)
+            persistSettings()
+            connection.value = "Comandă trimisă către ESP32"
+        } catch (e: Exception) {
+            connection.value = "Trimitere eșuată: ${e.message ?: "eroare MQTT"}"
+        }
+    }
 
     fun connectMqtt(secret: String) {
         if (secret.isBlank()) {
@@ -86,61 +101,74 @@ fun ThermostatApp() {
             return
         }
         try {
-            mqttClient.value?.let { old ->
-                if (old.isConnected) old.disconnect()
-                old.close()
+            clientState.value?.let { old ->
+                try { if (old.isConnected) old.disconnect(); old.close() } catch (_: Exception) {}
             }
             temperature.value = null
             humidity.value = null
             connection.value = "Se conectează..."
             val client = MqttAsyncClient(MQTT_SERVER, "TermostatAndroid-" + UUID.randomUUID(), MemoryPersistence())
-            mqttClient.value = client
+            clientState.value = client
             client.setCallback(object : MqttCallbackExtended {
                 override fun connectComplete(reconnect: Boolean, serverURI: String) {
-                    mainHandler.post { connection.value = "Conectată la EMQX" }
-                    client.subscribe(MQTT_TOPIC, 0, null, object : IMqttActionListener {
-                        override fun onSuccess(asyncActionToken: IMqttToken?) {
-                            mainHandler.post { connection.value = "Conectată · aștept datele senzorului" }
-                        }
-                        override fun onFailure(asyncActionToken: IMqttToken?, exception: Throwable?) {
-                            mainHandler.post { connection.value = "Eroare abonare: ${exception?.message ?: "necunoscută"}" }
-                        }
-                    })
+                    handler.post { connection.value = "Conectată la EMQX" }
+                    client.subscribe(arrayOf(TOPIC_SENSOR, TOPIC_STATE), intArrayOf(0, 1), null,
+                        object : IMqttActionListener {
+                            override fun onSuccess(token: IMqttToken?) {
+                                handler.post { connection.value = "Conectată · datele senzorului se actualizează" }
+                                handler.post { publishSettings() }
+                            }
+                            override fun onFailure(token: IMqttToken?, exception: Throwable?) {
+                                handler.post { connection.value = "Eroare abonare MQTT: ${exception?.message ?: "necunoscută"}" }
+                            }
+                        })
                 }
                 override fun connectionLost(cause: Throwable?) {
-                    mainHandler.post { connection.value = "Conexiune pierdută · reconectare..." }
+                    handler.post { connection.value = "Conexiune pierdută · reconectare..." }
                 }
                 override fun messageArrived(topic: String?, message: MqttMessage?) {
                     try {
                         val json = JSONObject(message?.toString() ?: return)
-                        val t = json.optDouble("temperatura", Double.NaN)
-                        val h = json.optDouble("umiditate", Double.NaN)
-                        mainHandler.post {
-                            if (!t.isNaN()) temperature.value = t.toFloat()
-                            if (!h.isNaN()) humidity.value = h.toFloat()
-                            connection.value = "Date primite de la senzor"
+                        handler.post {
+                            when (topic) {
+                                TOPIC_SENSOR -> {
+                                    val t = json.optDouble("temperatura", Double.NaN)
+                                    val h = json.optDouble("umiditate", Double.NaN)
+                                    if (!t.isNaN()) temperature.value = t.toFloat()
+                                    if (!h.isNaN()) humidity.value = h.toFloat()
+                                }
+                                TOPIC_STATE -> {
+                                    if (json.has("releu")) relay.value = if (json.optBoolean("releu")) "PORNIT" else "OPRIT"
+                                    if (json.has("mod")) deviceMode.value = json.optString("mod")
+                                    val zi = json.optDouble("zi", Double.NaN)
+                                    val noapte = json.optDouble("noapte", Double.NaN)
+                                    val manual = json.optDouble("manual", Double.NaN)
+                                    if (!zi.isNaN()) dayTemp.floatValue = zi.toFloat()
+                                    if (!noapte.isNaN()) nightTemp.floatValue = noapte.toFloat()
+                                    if (!manual.isNaN()) manualTemp.floatValue = manual.toFloat()
+                                }
+                            }
                         }
                     } catch (_: Exception) {
-                        mainHandler.post { connection.value = "Date senzor în format necunoscut" }
+                        handler.post { connection.value = "Mesaj MQTT în format invalid" }
                     }
                 }
                 override fun deliveryComplete(token: IMqttDeliveryToken?) {}
             })
-            val options = MqttConnectOptions()
-            options.setUserName(MQTT_USER)
-            options.setPassword(secret.toCharArray())
-            options.setCleanSession(true)
-            options.setAutomaticReconnect(true)
-            options.setConnectionTimeout(15)
-            options.setKeepAliveInterval(30)
+            val options = MqttConnectOptions().apply {
+                userName = MQTT_USER
+                password = secret.toCharArray()
+                isCleanSession = true
+                isAutomaticReconnect = true
+                connectionTimeout = 15
+                keepAliveInterval = 30
+            }
             client.connect(options, null, object : IMqttActionListener {
-                override fun onSuccess(asyncActionToken: IMqttToken?) {
-                    mainHandler.post { connection.value = "Conectată · abonare la senzor..." }
+                override fun onSuccess(token: IMqttToken?) {
+                    handler.post { connection.value = "Conectată · abonare la date..." }
                 }
-                override fun onFailure(asyncActionToken: IMqttToken?, exception: Throwable?) {
-                    mainHandler.post {
-                        connection.value = "Conectare eșuată: ${exception?.message ?: "verifică parola"}"
-                    }
+                override fun onFailure(token: IMqttToken?, exception: Throwable?) {
+                    handler.post { connection.value = "Conectare eșuată: ${exception?.message ?: "verifică parola"}" }
                 }
             })
         } catch (e: Exception) {
@@ -149,72 +177,73 @@ fun ThermostatApp() {
     }
 
     LaunchedEffect(Unit) {
-        SecurePasswordStore.load(appContext)?.let { savedPassword -> connectMqtt(savedPassword) }
+        SecurePasswordStore.load(context)?.let { connectMqtt(it) }
     }
-
     DisposableEffect(Unit) {
         onDispose {
-            try {
-                mqttClient.value?.let {
-                    if (it.isConnected) it.disconnect()
-                    it.close()
-                }
-            } catch (_: Exception) {}
+            try { clientState.value?.let { if (it.isConnected) it.disconnect(); it.close() } } catch (_: Exception) {}
         }
     }
 
-    val colors = darkColorScheme(
-        primary = Color(0xFFFF9F43),
-        secondary = Color(0xFF55C2A3),
-        background = Color(0xFF101820),
-        surface = Color(0xFF1B2732)
-    )
-
-    MaterialTheme(colorScheme = colors) {
-        Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+    val scheme = darkColorScheme(primary = Color(0xFFFF9F43), secondary = Color(0xFF55C2A3),
+        background = Color(0xFF101820), surface = Color(0xFF1B2732))
+    MaterialTheme(colorScheme = scheme) {
+        Surface(Modifier.fillMaxSize(), color = scheme.background) {
             Column(
-                modifier = Modifier.fillMaxSize().padding(20.dp),
+                Modifier.fillMaxSize().padding(18.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text("TERMOSTAT", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold, letterSpacing = 3.sp)
+                Text("TERMOSTAT", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold, letterSpacing = 3.sp)
                 Text("by Misculae", color = Color(0xFFFF9F43), fontSize = 24.sp, fontWeight = FontWeight.Bold)
 
-                Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = Color(0xFF1B2732))) {
-                    Column(modifier = Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp)) {
+                    Column(Modifier.fillMaxWidth().padding(18.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         Text("TEMPERATURA CAMEREI", color = Color.LightGray, fontSize = 12.sp)
-                        Spacer(Modifier.height(8.dp))
-                        Text(temperature.value?.let { String.format("%.2f °C", it) } ?: "--.- °C", color = Color.White, fontSize = 52.sp, fontWeight = FontWeight.Light)
-                        Text(if (temperature.value == null) "Aștept date de la ESP32" else "Temperatură măsurată", color = Color.Gray, fontSize = 13.sp)
-                        Spacer(Modifier.height(18.dp))
-                        Text("Umiditate: ${humidity.value?.let { String.format("%.1f %%", it) } ?: "-- %"}", color = Color(0xFF55C2A3), fontSize = 16.sp)
+                        Text(temperature.value?.let { String.format("%.2f °C", it) } ?: "--.- °C",
+                            color = Color.White, fontSize = 48.sp, fontWeight = FontWeight.Light)
+                        Text("Umiditate: ${humidity.value?.let { String.format("%.1f %%", it) } ?: "-- %"}",
+                            color = Color(0xFF55C2A3), fontSize = 15.sp)
                     }
                 }
 
-                Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = Color(0xFF1B2732))) {
-                    Column(modifier = Modifier.fillMaxWidth().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("TEMPERATURA DORITĂ", color = Color.LightGray, fontSize = 12.sp)
-                        Spacer(Modifier.height(8.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(28.dp)) {
-                            Button(onClick = { setpoint.floatValue = (setpoint.floatValue - 0.1f).coerceAtLeast(5f) }) { Text("−") }
-                            Text(String.format("%.1f °C", setpoint.floatValue), color = Color.White, fontSize = 32.sp, fontWeight = FontWeight.Bold)
-                            Button(onClick = { setpoint.floatValue = (setpoint.floatValue + 0.1f).coerceAtMost(30f) }) { Text("+") }
+                Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp)) {
+                    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("CONTROL ÎNCĂLZIRE", color = Color.LightGray, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = { mode.value = "auto"; persistSettings(); publishSettings() },
+                                modifier = Modifier.weight(1f), enabled = mode.value != "auto") { Text("AUTOMAT") }
+                            OutlinedButton(onClick = { mode.value = "manual"; persistSettings(); publishSettings() },
+                                modifier = Modifier.weight(1f), enabled = mode.value != "manual") { Text("MANUAL") }
+                        }
+                        if (mode.value == "auto") {
+                            Text("Temperatura de zi · 08:00–18:30")
+                            TemperatureAdjust(dayTemp.floatValue, { dayTemp.floatValue = it; persistSettings() })
+                            Text("Temperatura de noapte · 18:30–08:00")
+                            TemperatureAdjust(nightTemp.floatValue, { nightTemp.floatValue = it; persistSettings() })
+                        } else {
+                            Text("Temperatura manuală · activă indiferent de oră")
+                            TemperatureAdjust(manualTemp.floatValue, { manualTemp.floatValue = it; persistSettings() })
+                        }
+                        Button(onClick = { publishSettings() }, modifier = Modifier.fillMaxWidth()) {
+                            Text("TRIMITE SETĂRILE LA ESP32")
+                        }
+                        Text("Histerezis: 0,5 °C · protecție senzor: 60 secunde", color = Color.Gray, fontSize = 11.sp)
+                    }
+                }
+
+                Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp)) {
+                    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("STARE SISTEM", color = Color.LightGray, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text("Releu: ${relay.value ?: "Așteptare ESP32"}", color = if (relay.value == "PORNIT") Color(0xFFFF9F43) else Color.White)
+                        Text("Mod ESP32: ${deviceMode.value ?: mode.value.uppercase()}", color = Color.White)
+                        Text(connection.value, color = if (clientState.value?.isConnected == true) Color(0xFF55C2A3) else Color(0xFFFFC56D), fontSize = 13.sp)
+                        OutlinedButton(onClick = { showLogin.value = true }, modifier = Modifier.fillMaxWidth()) {
+                            Text(if (clientState.value?.isConnected == true) "RECONectare MQTT" else "CONECTARE MQTT")
                         }
                     }
                 }
-
-                Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = Color(0xFF1B2732))) {
-                    Column(Modifier.fillMaxWidth().padding(20.dp)) {
-                        Text("CONEXIUNE SENZOR", color = Color.LightGray, fontSize = 12.sp)
-                        Spacer(Modifier.height(8.dp))
-                        Text(connection.value, color = if (temperature.value != null) Color(0xFF55C2A3) else Color(0xFFFFC56D), fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                        Spacer(Modifier.height(10.dp))
-                        Button(onClick = { showLogin.value = true }) { Text(if (mqttClient.value?.isConnected == true) "Reconectare" else "Conectare la senzor") }
-                        Text("Server securizat EMQX · topic: $MQTT_TOPIC", color = Color.Gray, fontSize = 11.sp)
-                    }
-                }
-                Spacer(Modifier.weight(1f))
-                Text("Program · Grafic · Setări", color = Color.Gray, fontSize = 12.sp)
+                Text("SALUS rămâne independent · controlul centralei nu este încă activat", color = Color.Gray, fontSize = 10.sp)
             }
         }
     }
@@ -225,14 +254,9 @@ fun ThermostatApp() {
             title = { Text("Conectare la senzor") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Introdu parola contului EMQX. Parola nu este salvată în aplicație.")
-                    OutlinedTextField(
-                        value = password.value,
-                        onValueChange = { password.value = it },
-                        label = { Text("Parolă EMQX") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        singleLine = true
-                    )
+                    Text("Parola EMQX este salvată criptat pe telefon după conectare.")
+                    OutlinedTextField(value = password.value, onValueChange = { password.value = it },
+                        label = { Text("Parolă EMQX") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
                 }
             },
             confirmButton = {
@@ -240,7 +264,7 @@ fun ThermostatApp() {
                     val entered = password.value
                     showLogin.value = false
                     password.value = ""
-                    SecurePasswordStore.save(appContext, entered)
+                    SecurePasswordStore.save(context, entered)
                     connectMqtt(entered)
                 }) { Text("Conectare") }
             },
@@ -249,6 +273,15 @@ fun ThermostatApp() {
     }
 }
 
+@Composable
+private fun TemperatureAdjust(value: Float, onValueChange: (Float) -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center) {
+        OutlinedButton(onClick = { onValueChange((value - 0.5f).coerceAtLeast(5f)) }) { Text("−") }
+        Text(String.format("  %.1f °C  ", value), color = Color.White, fontSize = 23.sp, fontWeight = FontWeight.Bold)
+        OutlinedButton(onClick = { onValueChange((value + 0.5f).coerceAtMost(30f)) }) { Text("+") }
+    }
+}
 
 private object SecurePasswordStore {
     private const val PREFS = "secure_mqtt_credentials"
@@ -257,20 +290,13 @@ private object SecurePasswordStore {
 
     private fun secretKey(): SecretKey {
         val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        val existing = keyStore.getKey(KEY_ALIAS, null) as? SecretKey
-        if (existing != null) return existing
-
+        (keyStore.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
-        generator.init(
-            KeyGenParameterSpec.Builder(
-                KEY_ALIAS,
-                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
-            )
-                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                .setRandomizedEncryptionRequired(true)
-                .build()
-        )
+        generator.init(KeyGenParameterSpec.Builder(KEY_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setRandomizedEncryptionRequired(true).build())
         return generator.generateKey()
     }
 
@@ -279,30 +305,22 @@ private object SecurePasswordStore {
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.ENCRYPT_MODE, secretKey())
             val encrypted = cipher.doFinal(password.toByteArray(Charsets.UTF_8))
-            val combined = cipher.iv + encrypted
-            val encoded = Base64.encodeToString(combined, Base64.NO_WRAP)
-            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                .edit().putString(PASSWORD_KEY, encoded).apply()
-        } catch (_: Exception) {
-            // If secure storage is unavailable, do not store the password in plain text.
-        }
+            val encoded = Base64.encodeToString(cipher.iv + encrypted, Base64.NO_WRAP)
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .putString(PASSWORD_KEY, encoded).apply()
+        } catch (_: Exception) { }
     }
 
-    fun load(context: Context): String? {
-        return try {
-            val encoded = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                .getString(PASSWORD_KEY, null) ?: return null
-            val combined = Base64.decode(encoded, Base64.NO_WRAP)
-            if (combined.size <= 12) return null
-            val iv = combined.copyOfRange(0, 12)
-            val encrypted = combined.copyOfRange(12, combined.size)
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(128, iv))
-            String(cipher.doFinal(encrypted), Charsets.UTF_8)
-        } catch (_: Exception) {
-            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                .edit().remove(PASSWORD_KEY).apply()
-            null
-        }
+    fun load(context: Context): String? = try {
+        val encoded = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(PASSWORD_KEY, null) ?: return null
+        val combined = Base64.decode(encoded, Base64.NO_WRAP)
+        if (combined.size <= 12) return null
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(128, combined.copyOfRange(0, 12)))
+        String(cipher.doFinal(combined.copyOfRange(12, combined.size)), Charsets.UTF_8)
+    } catch (_: Exception) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(PASSWORD_KEY).apply()
+        null
     }
 }
