@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.eclipse.paho.client.mqttv3.IMqttActionListener
 import org.eclipse.paho.client.mqttv3.IMqttToken
+import org.eclipse.paho.client.mqttv3.IMqttDeliveryToken
 import org.eclipse.paho.client.mqttv3.MqttAsyncClient
 import org.eclipse.paho.client.mqttv3.MqttCallbackExtended
 import org.eclipse.paho.client.mqttv3.MqttConnectOptions
@@ -112,16 +113,15 @@ fun ThermostatApp() {
                         mainHandler.post { connection.value = "Date senzor în format necunoscut" }
                     }
                 }
-                override fun deliveryComplete(token: IMqttToken?) {}
+                override fun deliveryComplete(token: IMqttDeliveryToken?) {}
             })
-            val options = MqttConnectOptions().apply {
-                userName = MQTT_USER
-                password = secret.toCharArray()
-                cleanSession = true
-                automaticReconnect = true
-                connectionTimeout = 15
-                keepAliveInterval = 30
-            }
+            val options = MqttConnectOptions()
+            options.setUserName(MQTT_USER)
+            options.setPassword(secret.toCharArray())
+            options.setCleanSession(true)
+            options.setAutomaticReconnect(true)
+            options.setConnectionTimeout(15)
+            options.setKeepAliveInterval(30)
             client.connect(options, null, object : IMqttActionListener {
                 override fun onSuccess(asyncActionToken: IMqttToken?) {
                     mainHandler.post { connection.value = "Conectată · abonare la senzor..." }
