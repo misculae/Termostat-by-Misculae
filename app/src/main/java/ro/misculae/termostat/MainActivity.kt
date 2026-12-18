@@ -311,16 +311,18 @@ private object SecurePasswordStore {
         } catch (_: Exception) { }
     }
 
-    fun load(context: Context): String? = try {
-        val encoded = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getString(PASSWORD_KEY, null) ?: return null
-        val combined = Base64.decode(encoded, Base64.NO_WRAP)
-        if (combined.size <= 12) return null
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(128, combined.copyOfRange(0, 12)))
-        String(cipher.doFinal(combined.copyOfRange(12, combined.size)), Charsets.UTF_8)
-    } catch (_: Exception) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(PASSWORD_KEY).apply()
-        null
+    fun load(context: Context): String? {
+        return try {
+            val encoded = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getString(PASSWORD_KEY, null) ?: return null
+            val combined = Base64.decode(encoded, Base64.NO_WRAP)
+            if (combined.size <= 12) return null
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(128, combined.copyOfRange(0, 12)))
+            String(cipher.doFinal(combined.copyOfRange(12, combined.size)), Charsets.UTF_8)
+        } catch (_: Exception) {
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(PASSWORD_KEY).apply()
+            null
+        }
     }
 }
