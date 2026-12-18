@@ -1,6 +1,15 @@
 package ro.misculae.termostat
 
 import android.os.Bundle
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 import android.os.Handler
 import android.os.Looper
 import androidx.activity.ComponentActivity
@@ -26,6 +35,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -68,6 +78,7 @@ fun ThermostatApp() {
     val password = remember { mutableStateOf("") }
     val mqttClient = remember { mutableStateOf<MqttAsyncClient?>(null) }
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    val appContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
 
     fun connectMqtt(secret: String) {
         if (secret.isBlank()) {
@@ -135,6 +146,10 @@ fun ThermostatApp() {
         } catch (e: Exception) {
             connection.value = "Eroare: ${e.message ?: "conexiune imposibilă"}"
         }
+    }
+
+    LaunchedEffect(Unit) {
+        SecurePasswordStore.load(appContext)?.let { savedPassword -> connectMqtt(savedPassword) }
     }
 
     DisposableEffect(Unit) {
@@ -225,10 +240,69 @@ fun ThermostatApp() {
                     val entered = password.value
                     showLogin.value = false
                     password.value = ""
+                    SecurePasswordStore.save(appContext, entered)
                     connectMqtt(entered)
                 }) { Text("Conectare") }
             },
             dismissButton = { TextButton(onClick = { showLogin.value = false }) { Text("Anulează") } }
         )
+    }
+}
+
+
+private object SecurePasswordStore {
+    private const val PREFS = "secure_mqtt_credentials"
+    private const val PASSWORD_KEY = "mqtt_password"
+    private const val KEY_ALIAS = "termostat_mqtt_aes_key"
+
+    private fun secretKey(): SecretKey {
+        val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val existing = keyStore.getKey(KEY_ALIAS, null) as? SecretKey
+        if (existing != null) return existing
+
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        generator.init(
+            KeyGenParameterSpec.Builder(
+                KEY_ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setRandomizedEncryptionRequired(true)
+                .build()
+        )
+        return generator.generateKey()
+    }
+
+    fun save(context: Context, password: String) {
+        try {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, secretKey())
+            val encrypted = cipher.doFinal(password.toByteArray(Charsets.UTF_8))
+            val combined = cipher.iv + encrypted
+            val encoded = Base64.encodeToString(combined, Base64.NO_WRAP)
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit().putString(PASSWORD_KEY, encoded).apply()
+        } catch (_: Exception) {
+            // If secure storage is unavailable, do not store the password in plain text.
+        }
+    }
+
+    fun load(context: Context): String? {
+        return try {
+            val encoded = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getString(PASSWORD_KEY, null) ?: return null
+            val combined = Base64.decode(encoded, Base64.NO_WRAP)
+            if (combined.size <= 12) return null
+            val iv = combined.copyOfRange(0, 12)
+            val encrypted = combined.copyOfRange(12, combined.size)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(128, iv))
+            String(cipher.doFinal(encrypted), Charsets.UTF_8)
+        } catch (_: Exception) {
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit().remove(PASSWORD_KEY).apply()
+            null
+        }
     }
 }
