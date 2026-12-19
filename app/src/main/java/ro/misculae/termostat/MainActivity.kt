@@ -62,7 +62,16 @@ fun ThermostatApp() {
     val dayTemp = remember { mutableFloatStateOf(prefs.getFloat("day", 23f)) }
     val nightTemp = remember { mutableFloatStateOf(prefs.getFloat("night", 25f)) }
     val manualTemp = remember { mutableFloatStateOf(prefs.getFloat("manual", 22f)) }
-    val schedules = remember { mutableStateListOf<HeatingSchedule>() }
+    val schedules = remember {
+        mutableStateListOf<HeatingSchedule>().apply {
+            val arr = JSONArray(prefs.getString("schedules", "[]"))
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                add(HeatingSchedule(item.optInt("days", 127), item.optString("start", "08:00"),
+                    item.optString("end", "18:00"), item.optDouble("temp", 21.0).toFloat(), item.optBoolean("enabled", true)))
+            }
+        }
+    }
     val temperature = remember { mutableStateOf<Float?>(null) }
     val humidity = remember { mutableStateOf<Float?>(null) }
     val relay = remember { mutableStateOf<String?>(null) }
