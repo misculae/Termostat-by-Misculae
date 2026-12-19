@@ -98,9 +98,9 @@ fun ScheduleManager(schedules: List<HeatingSchedule>, onChange: (List<HeatingSch
                 TextButton(onClick = {
                     val value = temp.replace(',', '.').toFloatOrNull()
                     if (!start.matches(Regex("[0-2][0-9]:[0-5][0-9]")) ||
-                        start.substring(0, 2).toIntOrNull() !in 0..23 ||
+                        (start.substring(0, 2).toIntOrNull() ?: -1) !in 0..23 ||
                         !end.matches(Regex("[0-2][0-9]:[0-5][0-9]")) ||
-                        end.substring(0, 2).toIntOrNull() !in 0..23 ||
+                        (end.substring(0, 2).toIntOrNull() ?: -1) !in 0..23 ||
                         value == null || value !in 5f..30f || days == 0) {
                         error = "Verifică orele, temperatura (5–30 °C) și zilele."
                     } else {
