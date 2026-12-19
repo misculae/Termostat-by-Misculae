@@ -213,7 +213,7 @@ void controlHeating() {
   else if (!relayOn && temperature <= targetTemp - hysteresis) setRelay(true);
 }
 
-void addStateFields(JsonDocument& doc) {
+template <typename TDoc>\nvoid addStateFields(TDoc& doc) {
   doc["releu"] = relayOn;
   doc["mod"] = mode;
   doc["zi"] = dayTemp;
@@ -249,7 +249,7 @@ String stateJson() {
   return out;
 }
 
-bool applySettings(JsonDocument& doc) {
+template <typename TDoc>\nbool applySettings(TDoc& doc) {
   if (doc.containsKey("mod")) {
     String m = doc["mod"].as<String>();
     if (m != "auto" && m != "manual") return false;
