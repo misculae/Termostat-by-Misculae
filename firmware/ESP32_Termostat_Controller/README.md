@@ -49,3 +49,5 @@ Un program poate trece peste miezul nopții. Dacă există programe personalizat
 
 ## Siguranță
 Firmware-ul pornește cu releul oprit. În AUTO, dacă ora nu este sincronizată sau senzorul nu mai transmite, releul este oprit. Verifică separat cablarea releului și logica modulului înainte de conectarea la centrală.
+
+Firmware CI integration is maintained with the Android app repository workflow.
