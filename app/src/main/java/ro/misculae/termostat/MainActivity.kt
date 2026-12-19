@@ -4,6 +4,8 @@ import android.content.Context
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import java.net.HttpURLConnection
+import java.net.URL
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -36,6 +38,7 @@ private const val TOPIC_SENSOR = "misculae/termostat/senzor"
 private const val TOPIC_COMMAND = "misculae/termostat/comanda"
 private const val TOPIC_STATE = "misculae/termostat/stare"
 private const val MQTT_USER = "misculae_esp32"
+private const val LOCAL_CONTROLLER = "http://192.168.0.180"
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -59,6 +62,8 @@ fun ThermostatApp() {
     val settingsDirty = remember { mutableStateOf(false) }
     val settingsAwaitingAck = remember { mutableStateOf(false) }
     val connection = remember { mutableStateOf("Neconectată") }
+    val localActive = remember { mutableStateOf(false) }
+    val localBusy = remember { mutableStateOf(false) }
     val showLogin = remember { mutableStateOf(false) }
     val password = remember { mutableStateOf("") }
     val clientState = remember { mutableStateOf<MqttAsyncClient?>(null) }
@@ -71,31 +76,104 @@ fun ThermostatApp() {
             .putFloat("manual", manualTemp.floatValue).apply()
     }
 
+    fun settingsPayload(): String = JSONObject().apply {
+        put("mod", mode.value)
+        put("zi", dayTemp.floatValue.toDouble())
+        put("noapte", nightTemp.floatValue.toDouble())
+        put("manual", manualTemp.floatValue.toDouble())
+    }.toString()
+
     fun publishSettings() {
+        persistSettings()
+        val payload = settingsPayload()
+        if (localActive.value) {
+            Thread {
+                try {
+                    val conn = (URL("$LOCAL_CONTROLLER/comanda").openConnection() as HttpURLConnection).apply {
+                        requestMethod = "POST"
+                        connectTimeout = 2500
+                        readTimeout = 2500
+                        doOutput = true
+                        setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                    }
+                    conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+                    val code = conn.responseCode
+                    conn.disconnect()
+                    handler.post {
+                        connection.value = if (code in 200..299) "Setări trimise direct la ESP32" else "Eroare HTTP: $code"
+                    }
+                } catch (e: Exception) {
+                    handler.post {
+                        localActive.value = false
+                        connection.value = "Legătura locală a căzut · folosesc MQTT"
+                        publishSettings()
+                    }
+                }
+            }.start()
+            return
+        }
         val client = clientState.value
         if (client == null || !client.isConnected) {
-            connection.value = "Setările sunt salvate local; conectează MQTT pentru trimitere"
-            persistSettings()
+            connection.value = "Setările sunt salvate local; MQTT nu este conectat"
             return
         }
         try {
-            val payload = JSONObject().apply {
-                put("mod", mode.value)
-                put("zi", dayTemp.floatValue.toDouble())
-                put("noapte", nightTemp.floatValue.toDouble())
-                put("manual", manualTemp.floatValue.toDouble())
-            }.toString()
             val message = MqttMessage(payload.toByteArray(Charsets.UTF_8)).apply {
                 qos = 1
                 isRetained = true
             }
             client.publish(TOPIC_COMMAND, message)
             settingsAwaitingAck.value = true
-            persistSettings()
-            connection.value = "Comandă trimisă către ESP32"
+            connection.value = "Comandă trimisă prin MQTT"
         } catch (e: Exception) {
             connection.value = "Trimitere eșuată: ${e.message ?: "eroare MQTT"}"
         }
+    }
+
+    fun pollLocalController() {
+        if (localBusy.value) return
+        localBusy.value = true
+        Thread {
+            var state: JSONObject? = null
+            try {
+                val conn = (URL("$LOCAL_CONTROLLER/stare").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 1200
+                    readTimeout = 1200
+                }
+                if (conn.responseCode in 200..299) {
+                    state = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+                }
+                conn.disconnect()
+            } catch (_: Exception) { }
+            handler.post {
+                localBusy.value = false
+                if (state != null) {
+                    localActive.value = true
+                    val json = state!!
+                    val t = json.optDouble("temperatura", Double.NaN)
+                    val h = json.optDouble("umiditate", Double.NaN)
+                    if (!t.isNaN()) temperature.value = t.toFloat()
+                    if (!h.isNaN()) humidity.value = h.toFloat()
+                    if (json.has("releu")) relay.value = json.optString("releu")
+                    if (json.has("mod")) deviceMode.value = json.optString("mod")
+                    if (!settingsDirty.value) {
+                        val zi = json.optDouble("zi", Double.NaN)
+                        val noapte = json.optDouble("noapte", Double.NaN)
+                        val manual = json.optDouble("manual", Double.NaN)
+                        if (!zi.isNaN()) dayTemp.floatValue = zi.toFloat()
+                        if (!noapte.isNaN()) nightTemp.floatValue = noapte.toFloat()
+                        if (!manual.isNaN()) manualTemp.floatValue = manual.toFloat()
+                        if (json.has("mod")) mode.value = json.optString("mod", mode.value)
+                        persistSettings()
+                    }
+                    connection.value = "Conectată direct la ESP32 · Wi-Fi local"
+                } else {
+                    if (localActive.value) connection.value = "ESP32 local indisponibil · MQTT activ"
+                    localActive.value = false
+                }
+            }
+        }.start()
     }
 
     fun connectMqtt(secret: String) {
@@ -134,12 +212,14 @@ fun ThermostatApp() {
                         handler.post {
                             when (topic) {
                                 TOPIC_SENSOR -> {
+                                    if (localActive.value) return@post
                                     val t = json.optDouble("temperatura", Double.NaN)
                                     val h = json.optDouble("umiditate", Double.NaN)
                                     if (!t.isNaN()) temperature.value = t.toFloat()
                                     if (!h.isNaN()) humidity.value = h.toFloat()
                                 }
                                 TOPIC_STATE -> {
+                                    if (localActive.value) return@post
                                     if (json.has("releu")) {
                                         val relayValue = json.opt("releu")
                                         relay.value = if (relayValue == true || relayValue.toString().equals("PORNIT", true)) "PORNIT" else "OPRIT"
@@ -192,6 +272,13 @@ fun ThermostatApp() {
 
     LaunchedEffect(Unit) {
         SecurePasswordStore.load(context)?.let { connectMqtt(it) }
+        val poll = object : Runnable {
+            override fun run() {
+                pollLocalController()
+                handler.postDelayed(this, 2500)
+            }
+        }
+        handler.post(poll)
     }
     DisposableEffect(Unit) {
         onDispose {
@@ -251,7 +338,7 @@ fun ThermostatApp() {
                         Text("STARE SISTEM", color = Color.LightGray, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         Text("Releu: ${relay.value ?: "Așteptare ESP32"}", color = if (relay.value == "PORNIT") Color(0xFFFF9F43) else Color.White)
                         Text("Mod ESP32: ${deviceMode.value ?: mode.value.uppercase()}", color = Color.White)
-                        Text(connection.value, color = if (clientState.value?.isConnected == true) Color(0xFF55C2A3) else Color(0xFFFFC56D), fontSize = 13.sp)
+                        Text(connection.value, color = if (localActive.value || clientState.value?.isConnected == true) Color(0xFF55C2A3) else Color(0xFFFFC56D), fontSize = 13.sp)
                         OutlinedButton(onClick = { showLogin.value = true }, modifier = Modifier.fillMaxWidth()) {
                             Text(if (clientState.value?.isConnected == true) "RECONectare MQTT" else "CONECTARE MQTT")
                         }
