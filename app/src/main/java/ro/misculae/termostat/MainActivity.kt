@@ -100,6 +100,7 @@ fun ThermostatApp() {
                     val code = conn.responseCode
                     conn.disconnect()
                     handler.post {
+                        if (code in 200..299) { settingsDirty.value = false; settingsAwaitingAck.value = false }
                         connection.value = if (code in 200..299) "Setări trimise direct la ESP32" else "Eroare HTTP: $code"
                     }
                 } catch (e: Exception) {
