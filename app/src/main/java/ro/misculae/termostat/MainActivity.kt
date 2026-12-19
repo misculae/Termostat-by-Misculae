@@ -517,7 +517,7 @@ fun ThermostatApp() {
                         }
                     }
                 }
-                Text("SALUS rămâne independent · controlul centralei nu este încă activat", color = Color.Gray, fontSize = 10.sp)
+                Text("SALUS rămâne independent · control centrală prin ESP32 #2", color = Color.Gray, fontSize = 10.sp)
             }
         }
     }
