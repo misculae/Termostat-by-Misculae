@@ -13,6 +13,12 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.draw.scale
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -156,7 +162,13 @@ fun ThermostatApp() {
                     val h = json.optDouble("umiditate", Double.NaN)
                     if (!t.isNaN()) temperature.value = t.toFloat()
                     if (!h.isNaN()) humidity.value = h.toFloat()
-                    if (json.has("releu")) relay.value = json.optString("releu")
+                    if (json.has("releu")) {
+                        val relayValue = json.opt("releu")
+                        relay.value = if (relayValue == true ||
+                            relayValue.toString().equals("PORNIT", true) ||
+                            relayValue.toString().equals("ON", true) ||
+                            relayValue.toString().equals("true", true)) "PORNIT" else "OPRIT"
+                    }
                     if (json.has("mod")) deviceMode.value = json.optString("mod")
                     if (!settingsDirty.value) {
                         val zi = json.optDouble("zi", Double.NaN)
@@ -337,6 +349,7 @@ fun ThermostatApp() {
                 Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp)) {
                     Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("STARE SISTEM", color = Color.LightGray, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        FlameIndicator(isOn = relay.value == "PORNIT")
                         Text("Releu: ${relay.value ?: "Așteptare ESP32"}", color = if (relay.value == "PORNIT") Color(0xFFFF9F43) else Color.White)
                         Text("Mod ESP32: ${deviceMode.value ?: mode.value.uppercase()}", color = Color.White)
                         Text(connection.value, color = if (localActive.value || clientState.value?.isConnected == true) Color(0xFF55C2A3) else Color(0xFFFFC56D), fontSize = 13.sp)
@@ -371,6 +384,41 @@ fun ThermostatApp() {
                 }) { Text("Conectare") }
             },
             dismissButton = { TextButton(onClick = { showLogin.value = false }) { Text("Anulează") } }
+        )
+    }
+}
+
+@Composable
+private fun FlameIndicator(isOn: Boolean) {
+    val transition = rememberInfiniteTransition(label = "flame")
+    val pulse = if (isOn) {
+        transition.animateFloat(
+            initialValue = 0.88f,
+            targetValue = 1.12f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 650),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "flamePulse"
+        ).value
+    } else 1f
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center
+    ) {
+        Text(
+            text = if (isOn) "🔥" else "♨️",
+            modifier = Modifier.scale(pulse),
+            fontSize = 38.sp
+        )
+        Spacer(Modifier.width(10.dp))
+        Text(
+            text = if (isOn) "CENTRALA FUNCȚIONEAZĂ" else "ÎNCĂLZIRE OPRITĂ",
+            color = if (isOn) Color(0xFFFF9F43) else Color.LightGray,
+            fontWeight = FontWeight.Bold,
+            fontSize = 14.sp
         )
     }
 }
