@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.sp
 import org.eclipse.paho.client.mqttv3.*
 import org.eclipse.paho.client.mqttv3.persist.MemoryPersistence
 import org.json.JSONObject
+import org.json.JSONArray
 import java.security.KeyStore
 import java.util.UUID
 import javax.crypto.Cipher
@@ -61,6 +62,7 @@ fun ThermostatApp() {
     val dayTemp = remember { mutableFloatStateOf(prefs.getFloat("day", 23f)) }
     val nightTemp = remember { mutableFloatStateOf(prefs.getFloat("night", 25f)) }
     val manualTemp = remember { mutableFloatStateOf(prefs.getFloat("manual", 22f)) }
+    val schedules = remember { mutableStateListOf<HeatingSchedule>() }
     val temperature = remember { mutableStateOf<Float?>(null) }
     val humidity = remember { mutableStateOf<Float?>(null) }
     val relay = remember { mutableStateOf<String?>(null) }
@@ -79,7 +81,8 @@ fun ThermostatApp() {
         prefs.edit().putString("mode", mode.value)
             .putFloat("day", dayTemp.floatValue)
             .putFloat("night", nightTemp.floatValue)
-            .putFloat("manual", manualTemp.floatValue).apply()
+            .putFloat("manual", manualTemp.floatValue)
+            .putString("schedules", JSONArray().apply { schedules.forEach { s -> put(JSONObject().apply { put("days", s.days); put("start", s.start); put("end", s.end); put("temp", s.temp.toDouble()); put("enabled", s.enabled) }) } }.toString()).apply()
     }
 
     fun settingsPayload(): String = JSONObject().apply {
@@ -87,6 +90,7 @@ fun ThermostatApp() {
         put("zi", dayTemp.floatValue.toDouble())
         put("noapte", nightTemp.floatValue.toDouble())
         put("manual", manualTemp.floatValue.toDouble())
+        put("programe", JSONArray().apply { schedules.forEach { s -> put(JSONObject().apply { put("days", s.days); put("start", s.start); put("end", s.end); put("temp", s.temp.toDouble()); put("enabled", s.enabled) }) } })
     }.toString()
 
     fun publishSettings() {
@@ -170,6 +174,16 @@ fun ThermostatApp() {
                             relayValue.toString().equals("true", true)) "PORNIT" else "OPRIT"
                     }
                     if (json.has("mod")) deviceMode.value = json.optString("mod")
+                    if (!settingsDirty.value && json.has("programe")) {
+                        val arr = json.optJSONArray("programe") ?: JSONArray()
+                        val loaded = mutableListOf<HeatingSchedule>()
+                        for (i in 0 until arr.length()) {
+                            val item = arr.optJSONObject(i) ?: continue
+                            loaded.add(HeatingSchedule(item.optInt("days", 127), item.optString("start", "08:00"),
+                                item.optString("end", "18:00"), item.optDouble("temp", 21.0).toFloat(), item.optBoolean("enabled", true)))
+                        }
+                        schedules.clear(); schedules.addAll(loaded)
+                    }
                     if (!settingsDirty.value) {
                         val zi = json.optDouble("zi", Double.NaN)
                         val noapte = json.optDouble("noapte", Double.NaN)
@@ -239,6 +253,16 @@ fun ThermostatApp() {
                                     }
                                     if (json.has("mod")) deviceMode.value = json.optString("mod")
                                     if (!settingsDirty.value || settingsAwaitingAck.value) {
+                                        if (json.has("programe")) {
+                                            val arr = json.optJSONArray("programe") ?: JSONArray()
+                                            val loaded = mutableListOf<HeatingSchedule>()
+                                            for (i in 0 until arr.length()) {
+                                                val item = arr.optJSONObject(i) ?: continue
+                                                loaded.add(HeatingSchedule(item.optInt("days", 127), item.optString("start", "08:00"),
+                                                    item.optString("end", "18:00"), item.optDouble("temp", 21.0).toFloat(), item.optBoolean("enabled", true)))
+                                            }
+                                            schedules.clear(); schedules.addAll(loaded)
+                                        }
                                         val zi = json.optDouble("zi", Double.NaN)
                                         val noapte = json.optDouble("noapte", Double.NaN)
                                         val manual = json.optDouble("manual", Double.NaN)
@@ -345,6 +369,10 @@ fun ThermostatApp() {
                         Text("Histerezis: 0,5 °C · protecție senzor: 60 secunde", color = Color.Gray, fontSize = 11.sp)
                     }
                 }
+
+                ScheduleManager(schedules = schedules.toList(), onChange = { updated ->
+                    schedules.clear(); schedules.addAll(updated); settingsDirty.value = true; persistSettings()
+                })
 
                 Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp)) {
                     Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
