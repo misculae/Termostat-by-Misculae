@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.sp
 import org.eclipse.paho.client.mqttv3.*
 import org.eclipse.paho.client.mqttv3.persist.MemoryPersistence
 import org.json.JSONObject
+import org.json.JSONArray
 import java.security.KeyStore
 import java.util.UUID
 import javax.crypto.Cipher
@@ -45,6 +46,76 @@ private const val TOPIC_COMMAND = "misculae/termostat/comanda"
 private const val TOPIC_STATE = "misculae/termostat/stare"
 private const val MQTT_USER = "misculae_esp32"
 private const val LOCAL_CONTROLLER = "http://192.168.0.180"
+
+
+
+private data class HeatingProgram(
+    val id: Int,
+    val days: Int,
+    val start: String,
+    val end: String,
+    val temp: Float,
+    val enabled: Boolean
+)
+
+private val WEEK_DAYS = listOf("Lu", "Ma", "Mi", "Jo", "Vi", "Sa", "Du")
+
+private fun parsePrograms(array: JSONArray?): List<HeatingProgram> {
+    if (array == null) return emptyList()
+    val result = mutableListOf<HeatingProgram>()
+    for (i in 0 until array.length()) {
+        val item = array.optJSONObject(i) ?: continue
+        result += HeatingProgram(
+            id = item.optInt("id", i + 1),
+            days = item.optInt("days", 127),
+            start = item.optString("start", "08:00"),
+            end = item.optString("end", "18:30"),
+            temp = item.optDouble("temp", 22.0).toFloat(),
+            enabled = item.optBoolean("enabled", true)
+        )
+    }
+    return result
+}
+
+private fun programsJson(programs: List<HeatingProgram>): JSONArray =
+    JSONArray().apply {
+        programs.forEach { p ->
+            put(JSONObject().apply {
+                put("id", p.id)
+                put("days", p.days)
+                put("start", p.start)
+                put("end", p.end)
+                put("temp", p.temp.toDouble())
+                put("enabled", p.enabled)
+            })
+        }
+    }
+
+private fun settingsMatch(state: JSONObject, expected: JSONObject): Boolean {
+    val keys = listOf("mod", "zi", "noapte", "manual", "oraZi", "oraNoapte")
+    for (key in keys) {
+        if (!expected.has(key) || !state.has(key)) return false
+        if (key == "mod" || key == "oraZi" || key == "oraNoapte") {
+            if (state.optString(key) != expected.optString(key)) return false
+        } else {
+            if (kotlin.math.abs(state.optDouble(key, Double.NaN) - expected.optDouble(key, Double.NaN)) > 0.02) return false
+        }
+    }
+    val expectedPrograms = expected.optJSONArray("programe") ?: JSONArray()
+    val actualPrograms = state.optJSONArray("programe") ?: return false
+    if (expectedPrograms.length() != actualPrograms.length()) return false
+    for (i in 0 until expectedPrograms.length()) {
+        val a = expectedPrograms.optJSONObject(i) ?: return false
+        val b = actualPrograms.optJSONObject(i) ?: return false
+        if (a.optInt("id") != b.optInt("id") ||
+            a.optInt("days") != b.optInt("days") ||
+            a.optString("start") != b.optString("start") ||
+            a.optString("end") != b.optString("end") ||
+            a.optBoolean("enabled") != b.optBoolean("enabled") ||
+            kotlin.math.abs(a.optDouble("temp") - b.optDouble("temp")) > 0.02) return false
+    }
+    return true
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -61,6 +132,14 @@ fun ThermostatApp() {
     val dayTemp = remember { mutableFloatStateOf(prefs.getFloat("day", 23f)) }
     val nightTemp = remember { mutableFloatStateOf(prefs.getFloat("night", 25f)) }
     val manualTemp = remember { mutableFloatStateOf(prefs.getFloat("manual", 22f)) }
+    val dayStartTime = remember { mutableStateOf(prefs.getString("oraZi", "08:00") ?: "08:00") }
+    val nightStartTime = remember { mutableStateOf(prefs.getString("oraNoapte", "18:30") ?: "18:30") }
+    val programs = remember { mutableStateListOf<HeatingProgram>().apply {
+        addAll(parsePrograms(runCatching { JSONArray(prefs.getString("programs", "[]") ?: "[]") }.getOrNull()))
+    } }
+    val showProgramEditor = remember { mutableStateOf(false) }
+    val editingProgram = remember { mutableStateOf<HeatingProgram?>(null) }
+    val pendingSettings = remember { mutableStateOf<String?>(null) }
     val temperature = remember { mutableStateOf<Float?>(null) }
     val humidity = remember { mutableStateOf<Float?>(null) }
     val relay = remember { mutableStateOf<String?>(null) }
@@ -79,7 +158,10 @@ fun ThermostatApp() {
         prefs.edit().putString("mode", mode.value)
             .putFloat("day", dayTemp.floatValue)
             .putFloat("night", nightTemp.floatValue)
-            .putFloat("manual", manualTemp.floatValue).apply()
+            .putFloat("manual", manualTemp.floatValue)
+            .putString("oraZi", dayStartTime.value)
+            .putString("oraNoapte", nightStartTime.value)
+            .putString("programs", programsJson(programs).toString()).apply()
     }
 
     fun settingsPayload(): String = JSONObject().apply {
@@ -87,11 +169,34 @@ fun ThermostatApp() {
         put("zi", dayTemp.floatValue.toDouble())
         put("noapte", nightTemp.floatValue.toDouble())
         put("manual", manualTemp.floatValue.toDouble())
+        put("oraZi", dayStartTime.value)
+        put("oraNoapte", nightStartTime.value)
+        put("programe", programsJson(programs))
     }.toString()
+
+    fun syncSettingsFromState(json: JSONObject) {
+        val zi = json.optDouble("zi", Double.NaN)
+        val noapte = json.optDouble("noapte", Double.NaN)
+        val manual = json.optDouble("manual", Double.NaN)
+        if (!zi.isNaN()) dayTemp.floatValue = zi.toFloat()
+        if (!noapte.isNaN()) nightTemp.floatValue = noapte.toFloat()
+        if (!manual.isNaN()) manualTemp.floatValue = manual.toFloat()
+        if (json.has("oraZi")) dayStartTime.value = json.optString("oraZi")
+        if (json.has("oraNoapte")) nightStartTime.value = json.optString("oraNoapte")
+        if (json.has("programe")) {
+            programs.clear()
+            programs.addAll(parsePrograms(json.optJSONArray("programe")))
+        }
+        if (json.has("mod")) mode.value = json.optString("mod", mode.value)
+        persistSettings()
+    }
 
     fun publishSettings() {
         persistSettings()
         val payload = settingsPayload()
+        pendingSettings.value = payload
+        settingsDirty.value = true
+        settingsAwaitingAck.value = true
         if (localActive.value) {
             Thread {
                 try {
@@ -104,10 +209,23 @@ fun ThermostatApp() {
                     }
                     conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
                     val code = conn.responseCode
+                    val responseText = if (code in 200..299) conn.inputStream.bufferedReader().use { it.readText() } else ""
                     conn.disconnect()
                     handler.post {
-                        if (code in 200..299) { settingsDirty.value = false; settingsAwaitingAck.value = false }
-                        connection.value = if (code in 200..299) "Setări trimise direct la ESP32" else "Eroare HTTP: $code"
+                        val expected = runCatching { JSONObject(payload) }.getOrNull()
+                        val actual = runCatching { JSONObject(responseText) }.getOrNull()
+                        val confirmed = code in 200..299 && expected != null && actual != null && settingsMatch(actual, expected)
+                        if (confirmed) {
+                            syncSettingsFromState(actual!!)
+                            settingsDirty.value = false
+                            settingsAwaitingAck.value = false
+                            pendingSettings.value = null
+                        }
+                        connection.value = when {
+                            code !in 200..299 -> "Eroare HTTP: $code"
+                            confirmed -> "Setările au fost salvate și confirmate de ESP32"
+                            else -> "Comandă trimisă · aștept confirmarea ESP32"
+                        }
                     }
                 } catch (e: Exception) {
                     handler.post {
@@ -130,8 +248,7 @@ fun ThermostatApp() {
                 isRetained = true
             }
             client.publish(TOPIC_COMMAND, message)
-            settingsAwaitingAck.value = true
-            connection.value = "Comandă trimisă prin MQTT"
+            connection.value = "Comandă trimisă prin MQTT · aștept confirmarea"
         } catch (e: Exception) {
             connection.value = "Trimitere eșuată: ${e.message ?: "eroare MQTT"}"
         }
@@ -170,15 +287,17 @@ fun ThermostatApp() {
                             relayValue.toString().equals("true", true)) "PORNIT" else "OPRIT"
                     }
                     if (json.has("mod")) deviceMode.value = json.optString("mod")
-                    if (!settingsDirty.value) {
-                        val zi = json.optDouble("zi", Double.NaN)
-                        val noapte = json.optDouble("noapte", Double.NaN)
-                        val manual = json.optDouble("manual", Double.NaN)
-                        if (!zi.isNaN()) dayTemp.floatValue = zi.toFloat()
-                        if (!noapte.isNaN()) nightTemp.floatValue = noapte.toFloat()
-                        if (!manual.isNaN()) manualTemp.floatValue = manual.toFloat()
-                        if (json.has("mod")) mode.value = json.optString("mod", mode.value)
-                        persistSettings()
+                    if (settingsAwaitingAck.value) {
+                        val expected = runCatching { pendingSettings.value?.let { JSONObject(it) } }.getOrNull()
+                        if (expected != null && settingsMatch(json, expected)) {
+                            syncSettingsFromState(json)
+                            settingsDirty.value = false
+                            settingsAwaitingAck.value = false
+                            pendingSettings.value = null
+                            connection.value = "Setările au fost confirmate de ESP32"
+                        }
+                    } else if (!settingsDirty.value) {
+                        syncSettingsFromState(json)
                     }
                     connection.value = "Conectată direct la ESP32 · Wi-Fi local"
                 } else {
@@ -238,20 +357,17 @@ fun ThermostatApp() {
                                         relay.value = if (relayValue == true || relayValue.toString().equals("PORNIT", true)) "PORNIT" else "OPRIT"
                                     }
                                     if (json.has("mod")) deviceMode.value = json.optString("mod")
-                                    if (!settingsDirty.value || settingsAwaitingAck.value) {
-                                        val zi = json.optDouble("zi", Double.NaN)
-                                        val noapte = json.optDouble("noapte", Double.NaN)
-                                        val manual = json.optDouble("manual", Double.NaN)
-                                        if (!zi.isNaN()) dayTemp.floatValue = zi.toFloat()
-                                        if (!noapte.isNaN()) nightTemp.floatValue = noapte.toFloat()
-                                        if (!manual.isNaN()) manualTemp.floatValue = manual.toFloat()
-                                        if (json.has("mod")) mode.value = json.optString("mod", mode.value)
-                                        persistSettings()
-                                        if (settingsAwaitingAck.value) {
+                                    if (settingsAwaitingAck.value) {
+                                        val expected = runCatching { pendingSettings.value?.let { JSONObject(it) } }.getOrNull()
+                                        if (expected != null && settingsMatch(json, expected)) {
+                                            syncSettingsFromState(json)
                                             settingsAwaitingAck.value = false
                                             settingsDirty.value = false
+                                            pendingSettings.value = null
                                             connection.value = "Setările au fost confirmate de ESP32"
                                         }
+                                    } else if (!settingsDirty.value) {
+                                        syncSettingsFromState(json)
                                     }
                                 }
                             }
@@ -331,10 +447,53 @@ fun ThermostatApp() {
                                 modifier = Modifier.weight(1f), enabled = mode.value != "manual") { Text("MANUAL") }
                         }
                         if (mode.value == "auto") {
-                            Text("Temperatura de zi · 08:00–18:30")
+                            Text("Temperatura de zi (fallback)")
                             TemperatureAdjust(dayTemp.floatValue, { dayTemp.floatValue = it; settingsDirty.value = true; persistSettings() })
-                            Text("Temperatura de noapte · 18:30–08:00")
+                            Text("Temperatura de noapte (fallback)")
                             TemperatureAdjust(nightTemp.floatValue, { nightTemp.floatValue = it; settingsDirty.value = true; persistSettings() })
+                            Text("Orele programului simplu")
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(value = dayStartTime.value, onValueChange = { dayStartTime.value = it; settingsDirty.value = true; persistSettings() },
+                                    label = { Text("Început zi") }, singleLine = true, modifier = Modifier.weight(1f))
+                                OutlinedTextField(value = nightStartTime.value, onValueChange = { nightStartTime.value = it; settingsDirty.value = true; persistSettings() },
+                                    label = { Text("Început noapte") }, singleLine = true, modifier = Modifier.weight(1f))
+                            }
+                            Text("PROGRAME PERSONALIZATE", color = Color.LightGray, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            if (programs.isEmpty()) {
+                                Text("Nu ai adăugat programe. Se folosește programul simplu zi/noapte.", color = Color.Gray, fontSize = 12.sp)
+                            }
+                            programs.forEach { program ->
+                                Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
+                                    Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text("${program.start}–${program.end} · ${program.temp} °C",
+                                                modifier = Modifier.weight(1f), color = Color.White, fontWeight = FontWeight.SemiBold)
+                                            Text(if (program.enabled) "ACTIV" else "OPRIT",
+                                                color = if (program.enabled) Color(0xFF55C2A3) else Color.Gray, fontSize = 10.sp)
+                                        }
+                                        Text(WEEK_DAYS.filterIndexed { index, _ -> (program.days and (1 shl index)) != 0 }.joinToString("  "),
+                                            color = Color.LightGray, fontSize = 12.sp)
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            TextButton(onClick = { editingProgram.value = program; showProgramEditor.value = true }) { Text("Editează") }
+                                            TextButton(onClick = {
+                                                programs.remove(program)
+                                                settingsDirty.value = true
+                                                persistSettings()
+                                            }) { Text("Șterge", color = Color(0xFFFF8A80)) }
+                                            TextButton(onClick = {
+                                                val index = programs.indexOf(program)
+                                                if (index >= 0) programs[index] = program.copy(enabled = !program.enabled)
+                                                settingsDirty.value = true
+                                                persistSettings()
+                                            }) { Text(if (program.enabled) "Dezactivează" else "Activează") }
+                                        }
+                                    }
+                                }
+                            }
+                            OutlinedButton(onClick = { editingProgram.value = null; showProgramEditor.value = true },
+                                modifier = Modifier.fillMaxWidth(), enabled = programs.size < 8) {
+                                Text("＋ ADAUGĂ PROGRAM (${programs.size}/8)")
+                            }
                         } else {
                             Text("Temperatura manuală · activă indiferent de oră")
                             TemperatureAdjust(manualTemp.floatValue, { manualTemp.floatValue = it; settingsDirty.value = true; persistSettings() })
@@ -363,6 +522,22 @@ fun ThermostatApp() {
         }
     }
 
+
+    if (showProgramEditor.value) {
+        ProgramEditorDialog(
+            initial = editingProgram.value,
+            nextId = (programs.maxOfOrNull { it.id } ?: 0) + 1,
+            onDismiss = { showProgramEditor.value = false },
+            onSave = { updated ->
+                val index = programs.indexOfFirst { it.id == updated.id }
+                if (index >= 0) programs[index] = updated else programs.add(updated)
+                settingsDirty.value = true
+                persistSettings()
+                showProgramEditor.value = false
+            }
+        )
+    }
+
     if (showLogin.value) {
         AlertDialog(
             onDismissRequest = { showLogin.value = false },
@@ -386,6 +561,75 @@ fun ThermostatApp() {
             dismissButton = { TextButton(onClick = { showLogin.value = false }) { Text("Anulează") } }
         )
     }
+}
+
+
+
+@Composable
+private fun ProgramEditorDialog(
+    initial: HeatingProgram?,
+    nextId: Int,
+    onDismiss: () -> Unit,
+    onSave: (HeatingProgram) -> Unit
+) {
+    val start = remember(initial) { mutableStateOf(initial?.start ?: "08:00") }
+    val end = remember(initial) { mutableStateOf(initial?.end ?: "18:00") }
+    val temp = remember(initial) { mutableStateOf((initial?.temp ?: 22f).toString()) }
+    val days = remember(initial) { mutableIntStateOf(initial?.days ?: 127) }
+    val enabled = remember(initial) { mutableStateOf(initial?.enabled ?: true) }
+    val invalid = remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (initial == null) "Adaugă program" else "Editează program") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = start.value, onValueChange = { start.value = it },
+                        label = { Text("De la (HH:MM)") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = end.value, onValueChange = { end.value = it },
+                        label = { Text("Până la") }, singleLine = true, modifier = Modifier.weight(1f))
+                }
+                OutlinedTextField(value = temp.value, onValueChange = { temp.value = it.replace(',', '.') },
+                    label = { Text("Temperatură °C") }, singleLine = true)
+                Text("Zile active")
+                Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                    WEEK_DAYS.take(4).forEachIndexed { index, label ->
+                        FilterChip(selected = (days.intValue and (1 shl index)) != 0,
+                            onClick = { days.intValue = days.intValue xor (1 shl index) },
+                            label = { Text(label) })
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                    WEEK_DAYS.drop(4).forEachIndexed { index, label ->
+                        val bit = 1 shl (index + 4)
+                        FilterChip(selected = (days.intValue and bit) != 0,
+                            onClick = { days.intValue = days.intValue xor bit },
+                            label = { Text(label) })
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = enabled.value, onCheckedChange = { enabled.value = it })
+                    Text("Program activ")
+                }
+                if (invalid.value) Text("Verifică orele (HH:MM), zilele și temperatura (5–30 °C).",
+                    color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val parsedTemp = temp.value.toFloatOrNull()
+                val timeRegex = Regex("^([01][0-9]|2[0-3]):[0-5][0-9]$")
+                val valid = timeRegex.matches(start.value) && timeRegex.matches(end.value) &&
+                    start.value != end.value && days.intValue != 0 &&
+                    parsedTemp != null && parsedTemp in 5f..30f
+                if (valid) onSave(HeatingProgram(initial?.id ?: nextId, days.intValue,
+                    start.value, end.value, parsedTemp!!, enabled.value))
+                else invalid.value = true
+            }) { Text("Salvează") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Anulează") } }
+    )
 }
 
 @Composable
