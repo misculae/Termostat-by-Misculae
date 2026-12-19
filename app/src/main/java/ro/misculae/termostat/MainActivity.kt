@@ -56,6 +56,7 @@ fun ThermostatApp() {
     val humidity = remember { mutableStateOf<Float?>(null) }
     val relay = remember { mutableStateOf<String?>(null) }
     val deviceMode = remember { mutableStateOf<String?>(null) }
+    val settingsDirty = remember { mutableStateOf(false) }
     val connection = remember { mutableStateOf("Neconectată") }
     val showLogin = remember { mutableStateOf(false) }
     val password = remember { mutableStateOf("") }
@@ -116,7 +117,6 @@ fun ThermostatApp() {
                         object : IMqttActionListener {
                             override fun onSuccess(token: IMqttToken?) {
                                 handler.post { connection.value = "Conectată · datele senzorului se actualizează" }
-                                handler.post { publishSettings() }
                             }
                             override fun onFailure(token: IMqttToken?, exception: Throwable?) {
                                 handler.post { connection.value = "Eroare abonare MQTT: ${exception?.message ?: "necunoscută"}" }
@@ -138,14 +138,32 @@ fun ThermostatApp() {
                                     if (!h.isNaN()) humidity.value = h.toFloat()
                                 }
                                 TOPIC_STATE -> {
-                                    if (json.has("releu")) relay.value = if (json.optBoolean("releu")) "PORNIT" else "OPRIT"
+                                    if (json.has("releu")) {
+                                        val relayValue = json.opt("releu")
+                                        relay.value = if (relayValue == true || relayValue.toString().equals("PORNIT", true)) "PORNIT" else "OPRIT"
+                                    }
                                     if (json.has("mod")) deviceMode.value = json.optString("mod")
-                                    val zi = json.optDouble("zi", Double.NaN)
-                                    val noapte = json.optDouble("noapte", Double.NaN)
-                                    val manual = json.optDouble("manual", Double.NaN)
-                                    if (!zi.isNaN()) dayTemp.floatValue = zi.toFloat()
-                                    if (!noapte.isNaN()) nightTemp.floatValue = noapte.toFloat()
-                                    if (!manual.isNaN()) manualTemp.floatValue = manual.toFloat()
+                                    if (!settingsDirty.value) {
+                                        val zi = json.optDouble("zi", Double.NaN)
+                                        val noapte = json.optDouble("noapte", Double.NaN)
+                                        val manual = json.optDouble("manual", Double.NaN)
+                                        if (!zi.isNaN()) dayTemp.floatValue = zi.toFloat()
+                                        if (!noapte.isNaN()) nightTemp.floatValue = noapte.toFloat()
+                                        if (!manual.isNaN()) manualTemp.floatValue = manual.toFloat()
+                                        if (json.has("mod")) mode.value = json.optString("mod", mode.value)
+                                        persistSettings()
+                                    } else {
+                                        settingsDirty.value = false
+                                        val zi = json.optDouble("zi", Double.NaN)
+                                        val noapte = json.optDouble("noapte", Double.NaN)
+                                        val manual = json.optDouble("manual", Double.NaN)
+                                        if (!zi.isNaN()) dayTemp.floatValue = zi.toFloat()
+                                        if (!noapte.isNaN()) nightTemp.floatValue = noapte.toFloat()
+                                        if (!manual.isNaN()) manualTemp.floatValue = manual.toFloat()
+                                        if (json.has("mod")) mode.value = json.optString("mod", mode.value)
+                                        persistSettings()
+                                        connection.value = "Setările au fost confirmate de ESP32"
+                                    }
                                 }
                             }
                         }
@@ -211,19 +229,19 @@ fun ThermostatApp() {
                     Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text("CONTROL ÎNCĂLZIRE", color = Color.LightGray, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(onClick = { mode.value = "auto"; persistSettings(); publishSettings() },
+                            Button(onClick = { mode.value = "auto"; settingsDirty.value = true; persistSettings(); publishSettings() },
                                 modifier = Modifier.weight(1f), enabled = mode.value != "auto") { Text("AUTOMAT") }
-                            OutlinedButton(onClick = { mode.value = "manual"; persistSettings(); publishSettings() },
+                            OutlinedButton(onClick = { mode.value = "manual"; settingsDirty.value = true; persistSettings(); publishSettings() },
                                 modifier = Modifier.weight(1f), enabled = mode.value != "manual") { Text("MANUAL") }
                         }
                         if (mode.value == "auto") {
                             Text("Temperatura de zi · 08:00–18:30")
-                            TemperatureAdjust(dayTemp.floatValue, { dayTemp.floatValue = it; persistSettings() })
+                            TemperatureAdjust(dayTemp.floatValue, { dayTemp.floatValue = it; settingsDirty.value = true; persistSettings() })
                             Text("Temperatura de noapte · 18:30–08:00")
-                            TemperatureAdjust(nightTemp.floatValue, { nightTemp.floatValue = it; persistSettings() })
+                            TemperatureAdjust(nightTemp.floatValue, { nightTemp.floatValue = it; settingsDirty.value = true; persistSettings() })
                         } else {
                             Text("Temperatura manuală · activă indiferent de oră")
-                            TemperatureAdjust(manualTemp.floatValue, { manualTemp.floatValue = it; persistSettings() })
+                            TemperatureAdjust(manualTemp.floatValue, { manualTemp.floatValue = it; settingsDirty.value = true; persistSettings() })
                         }
                         Button(onClick = { publishSettings() }, modifier = Modifier.fillMaxWidth()) {
                             Text("TRIMITE SETĂRILE LA ESP32")
