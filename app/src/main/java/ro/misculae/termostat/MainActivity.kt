@@ -57,6 +57,7 @@ fun ThermostatApp() {
     val relay = remember { mutableStateOf<String?>(null) }
     val deviceMode = remember { mutableStateOf<String?>(null) }
     val settingsDirty = remember { mutableStateOf(false) }
+    val settingsAwaitingAck = remember { mutableStateOf(false) }
     val connection = remember { mutableStateOf("Neconectată") }
     val showLogin = remember { mutableStateOf(false) }
     val password = remember { mutableStateOf("") }
@@ -89,6 +90,7 @@ fun ThermostatApp() {
                 isRetained = true
             }
             client.publish(TOPIC_COMMAND, message)
+            settingsAwaitingAck.value = true
             persistSettings()
             connection.value = "Comandă trimisă către ESP32"
         } catch (e: Exception) {
@@ -143,7 +145,7 @@ fun ThermostatApp() {
                                         relay.value = if (relayValue == true || relayValue.toString().equals("PORNIT", true)) "PORNIT" else "OPRIT"
                                     }
                                     if (json.has("mod")) deviceMode.value = json.optString("mod")
-                                    if (!settingsDirty.value) {
+                                    if (!settingsDirty.value || settingsAwaitingAck.value) {
                                         val zi = json.optDouble("zi", Double.NaN)
                                         val noapte = json.optDouble("noapte", Double.NaN)
                                         val manual = json.optDouble("manual", Double.NaN)
@@ -152,17 +154,11 @@ fun ThermostatApp() {
                                         if (!manual.isNaN()) manualTemp.floatValue = manual.toFloat()
                                         if (json.has("mod")) mode.value = json.optString("mod", mode.value)
                                         persistSettings()
-                                    } else {
-                                        settingsDirty.value = false
-                                        val zi = json.optDouble("zi", Double.NaN)
-                                        val noapte = json.optDouble("noapte", Double.NaN)
-                                        val manual = json.optDouble("manual", Double.NaN)
-                                        if (!zi.isNaN()) dayTemp.floatValue = zi.toFloat()
-                                        if (!noapte.isNaN()) nightTemp.floatValue = noapte.toFloat()
-                                        if (!manual.isNaN()) manualTemp.floatValue = manual.toFloat()
-                                        if (json.has("mod")) mode.value = json.optString("mod", mode.value)
-                                        persistSettings()
-                                        connection.value = "Setările au fost confirmate de ESP32"
+                                        if (settingsAwaitingAck.value) {
+                                            settingsAwaitingAck.value = false
+                                            settingsDirty.value = false
+                                            connection.value = "Setările au fost confirmate de ESP32"
+                                        }
                                     }
                                 }
                             }
