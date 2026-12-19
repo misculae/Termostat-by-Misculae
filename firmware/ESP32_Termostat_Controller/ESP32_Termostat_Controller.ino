@@ -206,6 +206,8 @@ void incarcaSetari() {
   incarcaPrograme(preferences.getString("programe", "[]"));
 }
 
+void incarcaProgrameFromJson(JsonVariantConst value);
+
 bool aplicaSetari(JsonDocument& doc) {
   bool changed = false;
 
