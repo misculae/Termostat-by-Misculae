@@ -80,6 +80,7 @@ fun ThermostatApp() {
     val deviceMode = remember { mutableStateOf<String?>(null) }
     val settingsDirty = remember { mutableStateOf(false) }
     val settingsAwaitingAck = remember { mutableStateOf(false) }
+    val pendingSettings = remember { mutableStateOf<String?>(null) }
     val connection = remember { mutableStateOf("Neconectată") }
     val localActive = remember { mutableStateOf(false) }
     val localBusy = remember { mutableStateOf(false) }
@@ -104,9 +105,41 @@ fun ThermostatApp() {
         put("programe", JSONArray().apply { schedules.forEach { s -> put(JSONObject().apply { put("days", s.days); put("start", s.start); put("end", s.end); put("temp", s.temp.toDouble()); put("enabled", s.enabled) }) } })
     }.toString()
 
+    // A state packet is an acknowledgement only when every requested setting
+    // matches. This prevents retained MQTT state or an old ESP32 response from
+    // overwriting the value just selected in the app.
+    fun stateMatchesSettings(state: JSONObject, expectedPayload: String): Boolean {
+        val expected = try { JSONObject(expectedPayload) } catch (_: Exception) { return false }
+        for (key in listOf("mod", "zi", "noapte", "manual")) {
+            if (!state.has(key) || !expected.has(key)) return false
+            if (key == "mod") {
+                if (state.optString(key) != expected.optString(key)) return false
+            } else {
+                val actual = state.optDouble(key, Double.NaN)
+                val wanted = expected.optDouble(key, Double.NaN)
+                if (actual.isNaN() || wanted.isNaN() || kotlin.math.abs(actual - wanted) > 0.01) return false
+            }
+        }
+        val actualSchedules = state.optJSONArray("programe") ?: return false
+        val wantedSchedules = expected.optJSONArray("programe") ?: return false
+        if (actualSchedules.length() != wantedSchedules.length()) return false
+        for (i in 0 until wantedSchedules.length()) {
+            val actual = actualSchedules.optJSONObject(i) ?: return false
+            val wanted = wantedSchedules.optJSONObject(i) ?: return false
+            if (actual.optInt("days", -1) != wanted.optInt("days", -2) ||
+                actual.optString("start") != wanted.optString("start") ||
+                actual.optString("end") != wanted.optString("end") ||
+                actual.optBoolean("enabled") != wanted.optBoolean("enabled") ||
+                kotlin.math.abs(actual.optDouble("temp", Double.NaN) - wanted.optDouble("temp", Double.NaN)) > 0.01) return false
+        }
+        return true
+    }
+
     fun publishSettings() {
         persistSettings()
         val payload = settingsPayload()
+        settingsDirty.value = true
+        pendingSettings.value = payload
         if (localActive.value) {
             Thread {
                 try {
@@ -119,10 +152,26 @@ fun ThermostatApp() {
                     }
                     conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
                     val code = conn.responseCode
+                    val responseText = try {
+                        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                        stream?.bufferedReader()?.use { it.readText() } ?: ""
+                    } catch (_: Exception) { "" }
                     conn.disconnect()
+                    val confirmed = if (code in 200..299 && responseText.isNotBlank()) {
+                        try { stateMatchesSettings(JSONObject(responseText), payload) } catch (_: Exception) { false }
+                    } else false
                     handler.post {
-                        if (code in 200..299) { settingsDirty.value = false; settingsAwaitingAck.value = false }
-                        connection.value = if (code in 200..299) "Setări trimise direct la ESP32" else "Eroare HTTP: $code"
+                        if (confirmed) {
+                            settingsDirty.value = false
+                            settingsAwaitingAck.value = false
+                            pendingSettings.value = null
+                            connection.value = "Setările au fost confirmate de ESP32"
+                        } else {
+                            settingsDirty.value = true
+                            connection.value = if (code in 200..299)
+                                "ESP32 a răspuns, dar nu a confirmat toate setările; valorile au rămas păstrate în aplicație"
+                            else "Eroare HTTP: $code"
+                        }
                     }
                 } catch (e: Exception) {
                     handler.post {
@@ -263,7 +312,10 @@ fun ThermostatApp() {
                                         relay.value = if (relayValue == true || relayValue.toString().equals("PORNIT", true)) "PORNIT" else "OPRIT"
                                     }
                                     if (json.has("mod")) deviceMode.value = json.optString("mod")
-                                    if (!settingsDirty.value || settingsAwaitingAck.value) {
+                                    val expectedPending = pendingSettings.value
+                                    val matchesPending = settingsAwaitingAck.value &&
+                                        expectedPending != null && stateMatchesSettings(json, expectedPending)
+                                    if (!settingsDirty.value || matchesPending) {
                                         if (json.has("programe")) {
                                             val arr = json.optJSONArray("programe") ?: JSONArray()
                                             val loaded = mutableListOf<HeatingSchedule>()
@@ -282,9 +334,10 @@ fun ThermostatApp() {
                                         if (!manual.isNaN()) manualTemp.floatValue = manual.toFloat()
                                         if (json.has("mod")) mode.value = json.optString("mod", mode.value)
                                         persistSettings()
-                                        if (settingsAwaitingAck.value) {
+                                        if (matchesPending) {
                                             settingsAwaitingAck.value = false
                                             settingsDirty.value = false
+                                            pendingSettings.value = null
                                             connection.value = "Setările au fost confirmate de ESP32"
                                         }
                                     }
