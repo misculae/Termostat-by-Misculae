@@ -12,6 +12,8 @@ import android.util.Base64
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -359,15 +361,15 @@ fun ThermostatApp() {
     MaterialTheme(colorScheme = scheme) {
         Surface(Modifier.fillMaxSize(), color = scheme.background) {
             Column(
-                Modifier.fillMaxSize().padding(18.dp),
+                Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text("TERMOSTAT", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold, letterSpacing = 3.sp)
                 Text("by Misculae", color = Color(0xFFFF9F43), fontSize = 24.sp, fontWeight = FontWeight.Bold)
 
-                Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp)) {
-                    Column(Modifier.fillMaxWidth().padding(18.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(26.dp), colors = CardDefaults.cardColors(containerColor = Color(0xFF243746)), elevation = CardDefaults.cardElevation(defaultElevation = 5.dp)) {
+                    Column(Modifier.fillMaxWidth().padding(22.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         Text("TEMPERATURA CAMEREI", color = Color.LightGray, fontSize = 12.sp)
                         Text(temperature.value?.let { String.format("%.2f °C", it) } ?: "--.- °C",
                             color = Color.White, fontSize = 48.sp, fontWeight = FontWeight.Light)
