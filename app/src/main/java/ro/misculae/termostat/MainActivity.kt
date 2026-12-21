@@ -383,14 +383,14 @@ fun ThermostatApp() {
                         Text("CONTROL ÎNCĂLZIRE", color = Color.LightGray, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(onClick = { mode.value = "auto"; settingsDirty.value = true; persistSettings(); publishSettings() },
-                                modifier = Modifier.weight(1f), enabled = mode.value != "auto") { Text("AUTOMAT") }
+                                modifier = Modifier.weight(1f), enabled = mode.value != "auto") { Text("AUTOMAT + PROGRAM") }
                             OutlinedButton(onClick = { mode.value = "manual"; settingsDirty.value = true; persistSettings(); publishSettings() },
                                 modifier = Modifier.weight(1f), enabled = mode.value != "manual") { Text("MANUAL") }
                         }
                         if (mode.value == "auto") {
-                            Text("Temperatura de zi · 08:00–18:30")
+                            Text("Temperatura de rezervă – zi · 08:00–18:30")
                             TemperatureAdjust(dayTemp.floatValue, { dayTemp.floatValue = it; settingsDirty.value = true; persistSettings() })
-                            Text("Temperatura de noapte · 18:30–08:00")
+                            Text("Temperatura de rezervă – noapte · 18:30–08:00")
                             TemperatureAdjust(nightTemp.floatValue, { nightTemp.floatValue = it; settingsDirty.value = true; persistSettings() })
                         } else {
                             Text("Temperatura manuală · activă indiferent de oră")
@@ -399,14 +399,14 @@ fun ThermostatApp() {
                         Button(onClick = { publishSettings() }, modifier = Modifier.fillMaxWidth()) {
                             Text("TRIMITE SETĂRILE LA ESP32")
                         }
-                        Text("Histerezis: 0,5 °C · protecție senzor: 60 secunde", color = Color.Gray, fontSize = 11.sp)
+                        Text("În AUTOMAT: programul săptămânal are prioritate. Ziua/noaptea se folosesc când nu există un interval activ.\nHisterezis: 0,5 °C · protecție senzor: 60 secunde", color = Color.Gray, fontSize = 11.sp)
                     }
                 }
 
                 Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp)) {
                     Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text("PROGRAM SĂPTĂMÂNAL", color = Color.LightGray, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        Text("Programele se execută automat de ESP32, chiar dacă telefonul nu este conectat.", color = Color.Gray, fontSize = 12.sp)
+                        Text("Se execută când modul AUTOMAT + PROGRAM este activ. ESP32 le respectă și fără telefon conectat; în afara intervalelor folosește temperaturile de rezervă zi/noapte.", color = Color.Gray, fontSize = 12.sp)
                         if (schedules.isEmpty()) {
                             Text("Nu ai adăugat niciun program.", color = Color.White)
                         }
@@ -431,7 +431,7 @@ fun ThermostatApp() {
                             Text("＋ ADAUGĂ PROGRAM")
                         }
                         Button(onClick = { settingsDirty.value = true; publishSettings() }, modifier = Modifier.fillMaxWidth()) {
-                            Text("TRIMITE PROGRAMELE LA ESP32")
+                            Text("SALVEAZĂ PROGRAMUL PE ESP32")
                         }
                     }
                 }
