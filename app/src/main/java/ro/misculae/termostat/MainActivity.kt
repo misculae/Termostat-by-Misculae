@@ -12,6 +12,8 @@ import android.util.Base64
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -32,6 +34,7 @@ import androidx.compose.ui.unit.sp
 import org.eclipse.paho.client.mqttv3.*
 import org.eclipse.paho.client.mqttv3.persist.MemoryPersistence
 import org.json.JSONObject
+import org.json.JSONArray
 import java.security.KeyStore
 import java.util.UUID
 import javax.crypto.Cipher
@@ -45,6 +48,52 @@ private const val TOPIC_COMMAND = "misculae/termostat/comanda"
 private const val TOPIC_STATE = "misculae/termostat/stare"
 private const val MQTT_USER = "misculae_esp32"
 private const val LOCAL_CONTROLLER = "http://192.168.0.180"
+
+data class WeeklyProgram(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String = "Program nou",
+    val start: String = "07:00",
+    val end: String = "09:00",
+    val temperature: Float = 21f,
+    val days: Set<Int> = setOf(1, 2, 3, 4, 5),
+    val enabled: Boolean = true
+)
+
+private fun parseWeeklyPrograms(raw: String): List<WeeklyProgram> {
+    return try {
+        val array = JSONArray(raw)
+        (0 until array.length()).mapNotNull { i ->
+            val item = array.optJSONObject(i) ?: return@mapNotNull null
+            val daysJson = item.optJSONArray("zile") ?: JSONArray()
+            val days = (0 until daysJson.length()).map { daysJson.optInt(it) }
+                .filter { it in 1..7 }.toSet()
+            WeeklyProgram(
+                id = item.optString("id", UUID.randomUUID().toString()),
+                name = item.optString("name", "Program"),
+                start = item.optString("start", "07:00"),
+                end = item.optString("end", "09:00"),
+                temperature = item.optDouble("temp", 21.0).toFloat(),
+                days = days,
+                enabled = item.optBoolean("enabled", true)
+            )
+        }
+    } catch (_: Exception) { emptyList() }
+}
+
+private fun weeklyProgramsJson(programs: List<WeeklyProgram>): JSONArray =
+    JSONArray().apply {
+        programs.forEach { p ->
+            put(JSONObject().apply {
+                put("id", p.id)
+                put("name", p.name)
+                put("start", p.start)
+                put("end", p.end)
+                put("temp", p.temperature.toDouble())
+                put("zile", JSONArray().apply { p.days.sorted().forEach { put(it) } })
+                put("enabled", p.enabled)
+            })
+        }
+    }
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -61,6 +110,13 @@ fun ThermostatApp() {
     val dayTemp = remember { mutableFloatStateOf(prefs.getFloat("day", 23f)) }
     val nightTemp = remember { mutableFloatStateOf(prefs.getFloat("night", 25f)) }
     val manualTemp = remember { mutableFloatStateOf(prefs.getFloat("manual", 22f)) }
+    val schedules = remember {
+        mutableStateListOf<WeeklyProgram>().apply {
+            addAll(parseWeeklyPrograms(prefs.getString("weekly_programs", "[]") ?: "[]"))
+        }
+    }
+    var showProgramEditor by remember { mutableStateOf(false) }
+    var editingProgram by remember { mutableStateOf<WeeklyProgram?>(null) }
     val temperature = remember { mutableStateOf<Float?>(null) }
     val humidity = remember { mutableStateOf<Float?>(null) }
     val relay = remember { mutableStateOf<String?>(null) }
@@ -87,6 +143,7 @@ fun ThermostatApp() {
         put("zi", dayTemp.floatValue.toDouble())
         put("noapte", nightTemp.floatValue.toDouble())
         put("manual", manualTemp.floatValue.toDouble())
+        put("programe", weeklyProgramsJson(schedules.toList()))
     }.toString()
 
     fun publishSettings() {
@@ -304,15 +361,15 @@ fun ThermostatApp() {
     MaterialTheme(colorScheme = scheme) {
         Surface(Modifier.fillMaxSize(), color = scheme.background) {
             Column(
-                Modifier.fillMaxSize().padding(18.dp),
+                Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text("TERMOSTAT", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold, letterSpacing = 3.sp)
                 Text("by Misculae", color = Color(0xFFFF9F43), fontSize = 24.sp, fontWeight = FontWeight.Bold)
 
-                Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp)) {
-                    Column(Modifier.fillMaxWidth().padding(18.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(26.dp), colors = CardDefaults.cardColors(containerColor = Color(0xFF243746)), elevation = CardDefaults.cardElevation(defaultElevation = 5.dp)) {
+                    Column(Modifier.fillMaxWidth().padding(22.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         Text("TEMPERATURA CAMEREI", color = Color.LightGray, fontSize = 12.sp)
                         Text(temperature.value?.let { String.format("%.2f °C", it) } ?: "--.- °C",
                             color = Color.White, fontSize = 48.sp, fontWeight = FontWeight.Light)
@@ -326,14 +383,14 @@ fun ThermostatApp() {
                         Text("CONTROL ÎNCĂLZIRE", color = Color.LightGray, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(onClick = { mode.value = "auto"; settingsDirty.value = true; persistSettings(); publishSettings() },
-                                modifier = Modifier.weight(1f), enabled = mode.value != "auto") { Text("AUTOMAT") }
+                                modifier = Modifier.weight(1f), enabled = mode.value != "auto") { Text("AUTOMAT + PROGRAM") }
                             OutlinedButton(onClick = { mode.value = "manual"; settingsDirty.value = true; persistSettings(); publishSettings() },
                                 modifier = Modifier.weight(1f), enabled = mode.value != "manual") { Text("MANUAL") }
                         }
                         if (mode.value == "auto") {
-                            Text("Temperatura de zi · 08:00–18:30")
+                            Text("Temperatura de rezervă – zi · 08:00–18:30")
                             TemperatureAdjust(dayTemp.floatValue, { dayTemp.floatValue = it; settingsDirty.value = true; persistSettings() })
-                            Text("Temperatura de noapte · 18:30–08:00")
+                            Text("Temperatura de rezervă – noapte · 18:30–08:00")
                             TemperatureAdjust(nightTemp.floatValue, { nightTemp.floatValue = it; settingsDirty.value = true; persistSettings() })
                         } else {
                             Text("Temperatura manuală · activă indiferent de oră")
@@ -342,7 +399,40 @@ fun ThermostatApp() {
                         Button(onClick = { publishSettings() }, modifier = Modifier.fillMaxWidth()) {
                             Text("TRIMITE SETĂRILE LA ESP32")
                         }
-                        Text("Histerezis: 0,5 °C · protecție senzor: 60 secunde", color = Color.Gray, fontSize = 11.sp)
+                        Text("În AUTOMAT: programul săptămânal are prioritate. Ziua/noaptea se folosesc când nu există un interval activ.\nHisterezis: 0,5 °C · protecție senzor: 60 secunde", color = Color.Gray, fontSize = 11.sp)
+                    }
+                }
+
+                Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp)) {
+                    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("PROGRAM SĂPTĂMÂNAL", color = Color.LightGray, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text("Se execută când modul AUTOMAT + PROGRAM este activ. ESP32 le respectă și fără telefon conectat; în afara intervalelor folosește temperaturile de rezervă zi/noapte.", color = Color.Gray, fontSize = 12.sp)
+                        if (schedules.isEmpty()) {
+                            Text("Nu ai adăugat niciun program.", color = Color.White)
+                        }
+                        schedules.forEach { program ->
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(program.name + if (program.enabled) "" else " · dezactivat", color = Color.White, fontWeight = FontWeight.SemiBold)
+                                    Text("${program.start}–${program.end} · ${String.format("%.1f", program.temperature)} °C", color = Color(0xFF55C2A3), fontSize = 13.sp)
+                                    Text(program.days.sorted().joinToString(" ") { listOf("", "Lu", "Ma", "Mi", "Jo", "Vi", "Sâ", "Du")[it] }, color = Color.Gray, fontSize = 11.sp)
+                                }
+                                TextButton(onClick = { editingProgram = program; showProgramEditor = true }) { Text("Editează") }
+                                TextButton(onClick = {
+                                    schedules.remove(program)
+                                    prefs.edit().putString("weekly_programs", weeklyProgramsJson(schedules.toList()).toString()).apply()
+                                    settingsDirty.value = true
+                                    publishSettings()
+                                }) { Text("Șterge", color = Color(0xFFFF9F43)) }
+                            }
+                            Divider(color = Color.DarkGray)
+                        }
+                        Button(onClick = { editingProgram = null; showProgramEditor = true }, modifier = Modifier.fillMaxWidth()) {
+                            Text("＋ ADAUGĂ PROGRAM")
+                        }
+                        Button(onClick = { settingsDirty.value = true; publishSettings() }, modifier = Modifier.fillMaxWidth()) {
+                            Text("SALVEAZĂ PROGRAMUL PE ESP32")
+                        }
                     }
                 }
 
@@ -361,6 +451,21 @@ fun ThermostatApp() {
                 Text("SALUS rămâne independent · controlul centralei nu este încă activat", color = Color.Gray, fontSize = 10.sp)
             }
         }
+    }
+
+    if (showProgramEditor) {
+        WeeklyProgramDialog(
+            initial = editingProgram,
+            onDismiss = { showProgramEditor = false },
+            onSave = { saved ->
+                val index = schedules.indexOfFirst { it.id == saved.id }
+                if (index >= 0) schedules[index] = saved else schedules.add(saved)
+                prefs.edit().putString("weekly_programs", weeklyProgramsJson(schedules.toList()).toString()).apply()
+                settingsDirty.value = true
+                showProgramEditor = false
+                publishSettings()
+            }
+        )
     }
 
     if (showLogin.value) {
@@ -386,6 +491,76 @@ fun ThermostatApp() {
             dismissButton = { TextButton(onClick = { showLogin.value = false }) { Text("Anulează") } }
         )
     }
+}
+
+@Composable
+private fun WeeklyProgramDialog(
+    initial: WeeklyProgram?,
+    onDismiss: () -> Unit,
+    onSave: (WeeklyProgram) -> Unit
+) {
+    var name by remember(initial?.id) { mutableStateOf(initial?.name ?: "Program nou") }
+    var start by remember(initial?.id) { mutableStateOf(initial?.start ?: "07:00") }
+    var end by remember(initial?.id) { mutableStateOf(initial?.end ?: "09:00") }
+    var temperature by remember(initial?.id) { mutableStateOf((initial?.temperature ?: 21f).toString()) }
+    var days by remember(initial?.id) { mutableStateOf(initial?.days ?: setOf(1, 2, 3, 4, 5)) }
+    var enabled by remember(initial?.id) { mutableStateOf(initial?.enabled ?: true) }
+    var error by remember { mutableStateOf("") }
+    val dayLabels = listOf("Lu" to 1, "Ma" to 2, "Mi" to 3, "Jo" to 4, "Vi" to 5, "Sâ" to 6, "Du" to 7)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (initial == null) "Program nou" else "Editează program") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Nume program") }, singleLine = true)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = start, onValueChange = { start = it }, label = { Text("De la (HH:mm)") }, modifier = Modifier.weight(1f), singleLine = true)
+                    OutlinedTextField(value = end, onValueChange = { end = it }, label = { Text("Până la") }, modifier = Modifier.weight(1f), singleLine = true)
+                }
+                OutlinedTextField(value = temperature, onValueChange = { temperature = it }, label = { Text("Temperatură °C") }, singleLine = true)
+                Text("Zile active", fontWeight = FontWeight.SemiBold)
+                Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                    dayLabels.take(4).forEach { (label, day) ->
+                        FilterChip(selected = day in days, onClick = { days = if (day in days) days - day else days + day }, label = { Text(label) })
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                    dayLabels.drop(4).forEach { (label, day) ->
+                        FilterChip(selected = day in days, onClick = { days = if (day in days) days - day else days + day }, label = { Text(label) })
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Program activ", modifier = Modifier.weight(1f))
+                    Switch(checked = enabled, onCheckedChange = { enabled = it })
+                }
+                if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val temp = temperature.replace(',', '.').toFloatOrNull()
+                val timePattern = Regex("^([01]\\d|2[0-3]):[0-5]\\d$")
+                error = when {
+                    !timePattern.matches(start) || !timePattern.matches(end) -> "Introdu ore în format HH:mm."
+                    start == end -> "Ora de început și de sfârșit trebuie să fie diferite."
+                    temp == null || temp !in 5f..30f -> "Temperatura trebuie să fie între 5 și 30 °C."
+                    days.isEmpty() -> "Alege cel puțin o zi."
+                    else -> ""
+                }
+                if (error.isEmpty()) onSave(WeeklyProgram(
+                    id = initial?.id ?: UUID.randomUUID().toString(),
+                    name = name.ifBlank { "Program nou" },
+                    start = start,
+                    end = end,
+                    temperature = temp!!,
+                    days = days,
+                    enabled = enabled
+                ))
+            }) { Text("Salvează") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Anulează") } }
+    )
 }
 
 @Composable
