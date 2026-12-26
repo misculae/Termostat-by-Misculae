@@ -396,12 +396,12 @@ fun ThermostatApp() {
                         }
                         if (mode.value == "auto") {
                             Text("Temperatura de rezervă – zi · 08:00–18:30")
-                            TemperatureAdjust(dayTemp.floatValue, { dayTemp.floatValue = it; settingsDirty.value = true; persistSettings() })
+                            TemperatureAdjust(dayTemp.floatValue, { dayTemp.floatValue = it; settingsDirty.value = true; persistSettings() }, 0.1f)
                             Text("Temperatura de rezervă – noapte · 18:30–08:00")
-                            TemperatureAdjust(nightTemp.floatValue, { nightTemp.floatValue = it; settingsDirty.value = true; persistSettings() })
+                            TemperatureAdjust(nightTemp.floatValue, { nightTemp.floatValue = it; settingsDirty.value = true; persistSettings() }, 0.1f)
                         } else {
                             Text("Temperatura manuală · activă indiferent de oră")
-                            TemperatureAdjust(manualTemp.floatValue, { manualTemp.floatValue = it; settingsDirty.value = true; persistSettings() })
+                            TemperatureAdjust(manualTemp.floatValue, { manualTemp.floatValue = it; settingsDirty.value = true; persistSettings() }, 0.1f)
                         }
                         Button(onClick = { publishSettings() }, modifier = Modifier.fillMaxWidth()) {
                             Text("TRIMITE SETĂRILE LA ESP32")
