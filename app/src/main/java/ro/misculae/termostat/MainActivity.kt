@@ -110,6 +110,7 @@ fun ThermostatApp() {
     val dayTemp = remember { mutableFloatStateOf(prefs.getFloat("day", 23f)) }
     val nightTemp = remember { mutableFloatStateOf(prefs.getFloat("night", 25f)) }
     val manualTemp = remember { mutableFloatStateOf(prefs.getFloat("manual", 22f)) }
+    val hysteresis = remember { mutableFloatStateOf(prefs.getFloat("hysteresis", 0.5f)) }
     val schedules = remember {
         mutableStateListOf<WeeklyProgram>().apply {
             addAll(parseWeeklyPrograms(prefs.getString("weekly_programs", "[]") ?: "[]"))
@@ -135,7 +136,8 @@ fun ThermostatApp() {
         prefs.edit().putString("mode", mode.value)
             .putFloat("day", dayTemp.floatValue)
             .putFloat("night", nightTemp.floatValue)
-            .putFloat("manual", manualTemp.floatValue).apply()
+            .putFloat("manual", manualTemp.floatValue)
+            .putFloat("hysteresis", hysteresis.floatValue).apply()
     }
 
     fun settingsPayload(): String = JSONObject().apply {
@@ -143,6 +145,7 @@ fun ThermostatApp() {
         put("zi", dayTemp.floatValue.toDouble())
         put("noapte", nightTemp.floatValue.toDouble())
         put("manual", manualTemp.floatValue.toDouble())
+        put("histerezis", hysteresis.floatValue.toDouble())
         put("programe", weeklyProgramsJson(schedules.toList()))
     }.toString()
 
@@ -231,9 +234,11 @@ fun ThermostatApp() {
                         val zi = json.optDouble("zi", Double.NaN)
                         val noapte = json.optDouble("noapte", Double.NaN)
                         val manual = json.optDouble("manual", Double.NaN)
+                        val hyst = json.optDouble("histerezis", Double.NaN)
                         if (!zi.isNaN()) dayTemp.floatValue = zi.toFloat()
                         if (!noapte.isNaN()) nightTemp.floatValue = noapte.toFloat()
                         if (!manual.isNaN()) manualTemp.floatValue = manual.toFloat()
+                        if (!hyst.isNaN()) hysteresis.floatValue = hyst.toFloat().coerceIn(0.1f, 5f)
                         if (json.has("mod")) mode.value = json.optString("mod", mode.value)
                         persistSettings()
                     }
@@ -299,9 +304,11 @@ fun ThermostatApp() {
                                         val zi = json.optDouble("zi", Double.NaN)
                                         val noapte = json.optDouble("noapte", Double.NaN)
                                         val manual = json.optDouble("manual", Double.NaN)
+                                        val hyst = json.optDouble("histerezis", Double.NaN)
                                         if (!zi.isNaN()) dayTemp.floatValue = zi.toFloat()
                                         if (!noapte.isNaN()) nightTemp.floatValue = noapte.toFloat()
                                         if (!manual.isNaN()) manualTemp.floatValue = manual.toFloat()
+                                        if (!hyst.isNaN()) hysteresis.floatValue = hyst.toFloat().coerceIn(0.1f, 5f)
                                         if (json.has("mod")) mode.value = json.optString("mod", mode.value)
                                         persistSettings()
                                         if (settingsAwaitingAck.value) {
@@ -389,17 +396,19 @@ fun ThermostatApp() {
                         }
                         if (mode.value == "auto") {
                             Text("Temperatura de rezervă – zi · 08:00–18:30")
-                            TemperatureAdjust(dayTemp.floatValue, { dayTemp.floatValue = it; settingsDirty.value = true; persistSettings() })
+                            TemperatureAdjust(dayTemp.floatValue, { dayTemp.floatValue = it; settingsDirty.value = true; persistSettings() }, 0.1f)
                             Text("Temperatura de rezervă – noapte · 18:30–08:00")
-                            TemperatureAdjust(nightTemp.floatValue, { nightTemp.floatValue = it; settingsDirty.value = true; persistSettings() })
+                            TemperatureAdjust(nightTemp.floatValue, { nightTemp.floatValue = it; settingsDirty.value = true; persistSettings() }, 0.1f)
                         } else {
                             Text("Temperatura manuală · activă indiferent de oră")
-                            TemperatureAdjust(manualTemp.floatValue, { manualTemp.floatValue = it; settingsDirty.value = true; persistSettings() })
+                            TemperatureAdjust(manualTemp.floatValue, { manualTemp.floatValue = it; settingsDirty.value = true; persistSettings() }, 0.1f)
                         }
                         Button(onClick = { publishSettings() }, modifier = Modifier.fillMaxWidth()) {
                             Text("TRIMITE SETĂRILE LA ESP32")
                         }
-                        Text("În AUTOMAT: programul săptămânal are prioritate. Ziua/noaptea se folosesc când nu există un interval activ.\nHisterezis: 0,5 °C · protecție senzor: 60 secunde", color = Color.Gray, fontSize = 11.sp)
+                        Text("HISTEREZIS · PORNIRE / OPRIRE", color = Color.LightGray, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        TemperatureAdjust(hysteresis.floatValue, { hysteresis.floatValue = (kotlin.math.round(it * 10f) / 10f).coerceIn(0.1f, 5f); settingsDirty.value = true; persistSettings() }, 0.1f, 0.1f, 5f)
+                        Text("Bandă simetrică: pornește la țintă − ${String.format("%.1f", hysteresis.floatValue / 2f)} °C și oprește la țintă + ${String.format("%.1f", hysteresis.floatValue / 2f)} °C. Protecție senzor: 60 secunde.", color = Color.Gray, fontSize = 11.sp)
                     }
                 }
 
@@ -599,12 +608,18 @@ private fun FlameIndicator(isOn: Boolean) {
 }
 
 @Composable
-private fun TemperatureAdjust(value: Float, onValueChange: (Float) -> Unit) {
+private fun TemperatureAdjust(
+    value: Float,
+    onValueChange: (Float) -> Unit,
+    step: Float = 0.5f,
+    minimum: Float = 5f,
+    maximum: Float = 30f
+) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center) {
-        OutlinedButton(onClick = { onValueChange((value - 0.5f).coerceAtLeast(5f)) }) { Text("−") }
+        OutlinedButton(onClick = { onValueChange((value - step).coerceAtLeast(minimum)) }) { Text("−") }
         Text(String.format("  %.1f °C  ", value), color = Color.White, fontSize = 23.sp, fontWeight = FontWeight.Bold)
-        OutlinedButton(onClick = { onValueChange((value + 0.5f).coerceAtMost(30f)) }) { Text("+") }
+        OutlinedButton(onClick = { onValueChange((value + step).coerceAtMost(maximum)) }) { Text("+") }
     }
 }
 
