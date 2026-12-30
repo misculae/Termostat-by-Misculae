@@ -187,7 +187,8 @@ fun ThermostatApp() {
         try {
             val message = MqttMessage(payload.toByteArray(Charsets.UTF_8)).apply {
                 qos = 1
-                isRetained = true
+                // Comenzile trebuie să fie live, nu păstrate de broker pentru reconectări viitoare.
+                isRetained = false
             }
             client.publish(TOPIC_COMMAND, message)
             settingsAwaitingAck.value = true
@@ -268,6 +269,15 @@ fun ThermostatApp() {
             client.setCallback(object : MqttCallbackExtended {
                 override fun connectComplete(reconnect: Boolean, serverURI: String) {
                     handler.post { connection.value = "Conectată la EMQX" }
+                    // Șterge comanda veche reținută în broker. Payload-ul gol este ignorat
+                    // de ESP32 ca JSON invalid; astfel nu mai poate reactiva MANUAL la reconectare.
+                    try {
+                        val clearRetained = MqttMessage(ByteArray(0)).apply {
+                            qos = 1
+                            isRetained = true
+                        }
+                        client.publish(TOPIC_COMMAND, clearRetained)
+                    } catch (_: Exception) { }
                     client.subscribe(arrayOf(TOPIC_SENSOR, TOPIC_STATE), intArrayOf(0, 1), null,
                         object : IMqttActionListener {
                             override fun onSuccess(token: IMqttToken?) {
