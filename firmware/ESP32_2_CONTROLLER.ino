@@ -33,7 +33,7 @@ const char* TOPIC_SENSOR  = "misculae/termostat/senzor";
 const char* TOPIC_COMMAND = "misculae/termostat/comanda";
 const char* TOPIC_STATE   = "misculae/termostat/stare";
 
-const float HISTERESIS = 0.5;
+float histerezis = 0.5;
 
 const unsigned long TIMEOUT_SENSOR = 60000;
 const unsigned long WIFI_RETRY = 15000;
@@ -110,6 +110,7 @@ void salveazaSetari() {
   preferences.putFloat("zi", tempZi);
   preferences.putFloat("noapte", tempNoapte);
   preferences.putFloat("manual", tempManual);
+  preferences.putFloat("histerezis", histerezis);
   preferences.putString("oraZi", oraZi);
   preferences.putString("oraNoapte", oraNoapte);
   preferences.putString("programe", programeJson);
@@ -125,6 +126,8 @@ void incarcaSetari() {
   tempZi = preferences.getFloat("zi", 23.0);
   tempNoapte = preferences.getFloat("noapte", 25.0);
   tempManual = preferences.getFloat("manual", 22.0);
+  histerezis = preferences.getFloat("histerezis", 0.5);
+  if (histerezis < 0.1 || histerezis > 5.0) histerezis = 0.5;
 
   oraZi = preferences.getString("oraZi", "08:00");
   oraNoapte = preferences.getString("oraNoapte", "18:30");
@@ -364,6 +367,14 @@ bool aplicaSetari(JsonDocument &doc) {
     }
   }
 
+  if (doc.containsKey("histerezis")) {
+    float v = doc["histerezis"].as<float>();
+    if (v >= 0.1 && v <= 5.0) {
+      histerezis = roundf(v * 10.0f) / 10.0f;
+      schimbat = true;
+    }
+  }
+
   if (doc.containsKey("oraZi")) {
     String v = doc["oraZi"].as<String>();
 
@@ -438,6 +449,7 @@ String jsonStare() {
   doc["zi"] = tempZi;
   doc["noapte"] = tempNoapte;
   doc["manual"] = tempManual;
+  doc["histerezis"] = histerezis;
 
   doc["oraZi"] = oraZi;
   doc["oraNoapte"] = oraNoapte;
@@ -676,19 +688,15 @@ void controleazaIncalzirea() {
     return;
   }
 
-  // Pornire cu histerezis.
+  // Histerezis simetric fata de temperatura tinta.
+  const float pragPornire = temperaturaDorita - (histerezis / 2.0f);
+  const float pragOprire = temperaturaDorita + (histerezis / 2.0f);
 
-  if (!releuPornit &&
-      temperatura < temperaturaDorita - HISTERESIS) {
-
+  if (!releuPornit && temperatura <= pragPornire) {
     comandaReleu(true);
   }
 
-  // Oprire la temperatura ceruta.
-
-  if (releuPornit &&
-      temperatura >= temperaturaDorita) {
-
+  if (releuPornit && temperatura >= pragOprire) {
     comandaReleu(false);
   }
 }
